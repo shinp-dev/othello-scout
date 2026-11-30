@@ -18,6 +18,7 @@ public final class MainActivity extends Activity {
     private static final String HOME = "https://" + HOST + "/index.html";
     private static final int PICK = 10, SAVE = 11, LIMIT = 8 * 1024 * 1024;
     private WebView web;
+    private ScoutStorage storage;
     private ValueCallback<Uri[]> picker;
     private byte[] pendingExport;
 
@@ -43,6 +44,8 @@ public final class MainActivity extends Activity {
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         s.setJavaScriptCanOpenWindowsAutomatically(false);
         s.setSupportMultipleWindows(false);
+        storage = new ScoutStorage(this);
+        web.addJavascriptInterface(storage, "ScoutStorage");
         web.addJavascriptInterface(new ExportBridge(), "ScoutAndroid");
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
@@ -163,7 +166,8 @@ public final class MainActivity extends Activity {
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
     @Override protected void onDestroy() {
         if (picker != null) { picker.onReceiveValue(null); picker = null; }
-        if (web != null) { web.removeJavascriptInterface("ScoutAndroid"); web.destroy(); }
+        if (web != null) { web.removeJavascriptInterface("ScoutAndroid"); web.removeJavascriptInterface("ScoutStorage"); web.destroy(); }
+        if (storage != null) storage.close();
         super.onDestroy();
     }
 }
