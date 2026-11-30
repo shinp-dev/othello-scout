@@ -90,7 +90,8 @@ async function tick(env){
   const target=await q(db,"SELECT mode,player FROM targets WHERE active=1 AND next_at<=? ORDER BY next_at,rank LIMIT 1",now).first();
   const job=await q(db,"SELECT id,mode,attempts FROM jobs WHERE state='queued' AND next_at<=? ORDER BY next_at,id LIMIT 1",now).first();
   // Alternate history and detail, while favoring detail two times out of three.
-  if(target&&(!job||state.ticks%3===0))await scanHistory(env,target);
+  const backlog=job?(await q(db,"SELECT COUNT(*) AS n FROM (SELECT id FROM jobs WHERE state='queued' LIMIT 300)").first()).n:0;
+  if(target&&backlog<300&&(!job||state.ticks%3===0))await scanHistory(env,target);
   else if(job)await processGame(env,job);
   await flush(db,Date.now());
   await q(db,"UPDATE state SET last_error=NULL WHERE id=1 AND lease=?",lease).run();
