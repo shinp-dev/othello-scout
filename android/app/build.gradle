@@ -1,4 +1,14 @@
+import java.security.MessageDigest
+import java.util.zip.ZipInputStream
+import java.io.SequenceInputStream
+import java.security.DigestOutputStream
+
 plugins { id 'com.android.application' }
+def edaxProperty = providers.gradleProperty('edaxSource').orNull
+def edaxRoot = edaxProperty ? rootProject.file(edaxProperty) : null
+if (edaxRoot != null && !new File(edaxRoot,'third_party/edax/upstream/src/all.c').isFile()) {
+    throw new GradleException('edaxSource must point to a complete reversi-review-overlay checkout')
+}
 android {
     namespace 'com.shinpstudio.othelloscout'
     compileSdk 35
@@ -6,14 +16,23 @@ android {
         applicationId 'com.shinpstudio.othelloscout'
         minSdk 26
         targetSdk 35
-        versionCode 2
-        versionName '0.2.0'
+        versionCode 3
+        versionName '0.3.0'
+        if (edaxRoot != null) {
+            ndk { abiFilters 'arm64-v8a', 'x86_64' }
+            externalNativeBuild { cmake { arguments "-DSCOUT_EDAX_SOURCE=${edaxRoot.absolutePath.replace('\\','/')}", '-DANDROID_STL=c++_shared' } }
+        }
+    }
+    if (edaxRoot != null) {
+        ndkVersion '27.3.13750724'
+        externalNativeBuild { cmake { path file('src/main/cpp/CMakeLists.txt'); version '3.22.1' } }
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
     sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/scoutAssets'))
+    if (edaxRoot != null) sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/scoutEdaxAssets'))
 }
 def syncScout = tasks.register('syncScoutAssets', Copy) {
     from(rootProject.file('../index.html'))
@@ -21,3 +40,38 @@ def syncScout = tasks.register('syncScoutAssets', Copy) {
     doFirst { if (!rootProject.file('../index.html').isFile()) throw new GradleException('Missing web index.html') }
 }
 tasks.named('preBuild').configure { dependsOn(syncScout) }
+if (edaxRoot != null) {
+    def bundle = new File(edaxRoot,'app/edax-bundle')
+    def output = layout.buildDirectory.dir('generated/scoutEdaxAssets')
+    def unpack = tasks.register('unpackScoutEdax') {
+        inputs.dir(bundle)
+        outputs.dir(output)
+        doLast {
+            def parts = (1..23).collect { new File(bundle,String.format('edax-assets.zip.part%02d',it)) }
+            if (!parts.every { it.isFile() }) throw new GradleException('Incomplete overlay Edax asset bundle')
+            def expected = new File(bundle,'SHA256SUMS').readLines().collectEntries { line -> def pair=line.trim().split(/\s+/,2); [(pair[1]):pair[0]] }
+            if (expected.keySet() != (['eval.dat','depth40.book','tiger.book'] as Set)) throw new GradleException('Invalid overlay Edax checksum manifest')
+            def dest = output.get().asFile
+            project.delete(dest)
+            def dir = new File(dest,'edax'); dir.mkdirs()
+            def remaining = new HashSet(expected.keySet())
+            // Open each split ZIP part on demand.
+            def streams = Collections.enumeration(parts)
+            def lazy = new Enumeration<InputStream>() {
+                boolean hasMoreElements(){ streams.hasMoreElements() }
+                InputStream nextElement(){ new BufferedInputStream(new FileInputStream(streams.nextElement())) }
+            }
+            new ZipInputStream(new SequenceInputStream(lazy)).withCloseable { zip ->
+                for (def entry=zip.nextEntry;entry!=null;entry=zip.nextEntry) {
+                    def name=entry.name.substring(entry.name.lastIndexOf('/')+1)
+                    if(entry.directory || entry.name != 'app/src/main/assets/edax/'+name || !remaining.remove(name)) throw new GradleException('Unexpected Edax archive entry')
+                    def digest=MessageDigest.getInstance('SHA-256')
+                    new DigestOutputStream(new BufferedOutputStream(new FileOutputStream(new File(dir,name))),digest).withCloseable { out -> zip.transferTo(out) }
+                    if(digest.digest().encodeHex().toString()!=expected[name]) throw new GradleException('Edax checksum mismatch: '+name)
+                }
+            }
+            if(!remaining.isEmpty())throw new GradleException('Missing Edax assets: '+remaining)
+        }
+    }
+    tasks.named('preBuild').configure { dependsOn(unpack) }
+}
