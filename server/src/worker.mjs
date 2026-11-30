@@ -85,7 +85,7 @@ async function tick(env){
   // At most ONE upstream request per trigger; ranking fetches only with explicitly verified paths.
   for(const mode of [1,5]){
    const path=env["RANKING_PATH_"+mode],stamp=state["rank"+mode+"_at"];
-   if(path&&now-stamp>=86400000){const rows=rankingRows(await upstream(env,path),config(env).top,config(env).min);await saveRanking(env,mode,rows);return}
+   if(path&&now-stamp>=86400000&&now-state["rank"+mode+"_try"]>=6*3600000){await q(db,"UPDATE state SET rank"+mode+"_try=? WHERE id=1",now).run();const rows=rankingRows(await upstream(env,path),config(env).top,config(env).min);await saveRanking(env,mode,rows);return}
   }
   const target=await q(db,"SELECT mode,player FROM targets WHERE active=1 AND next_at<=? ORDER BY next_at,rank LIMIT 1",now).first();
   const job=await q(db,"SELECT id,mode,attempts FROM jobs WHERE state='queued' AND next_at<=? ORDER BY next_at,id LIMIT 1",now).first();
