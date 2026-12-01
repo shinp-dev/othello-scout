@@ -1,0 +1,87 @@
+name: Windows Processor
+on:
+  push:
+    branches: [main]
+    tags: ['processor-v*']
+    paths: ['processor/**', '.github/workflows/processor.yml']
+  pull_request:
+    paths: ['processor/**', '.github/workflows/processor.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Run regression tests
+        run: dotnet run --project processor/tests/Scout.Processor.Tests/Scout.Processor.Tests.csproj -c Release
+      - name: Publish standalone Windows executable
+        run: >
+          dotnet publish processor/src/Scout.Processor.Windows/Scout.Processor.Windows.csproj
+          -c Release -r win-x64 --self-contained true -o processor/dist
+          -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false
+      - name: Verify release files
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem processor/dist -File -Recurse)
+          if ($files.Count -ne 1 -or $files[0].Name -ne 'OthelloScoutProcessor.exe') {
+            throw 'Expected one standalone EXE'
+          }
+          Get-FileHash $files[0].FullName -Algorithm SHA256
+      - name: Smoke test the standalone executable
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'scout-smoke'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $inputFile = Join-Path $root 'raw.ndjson'
+          $lines = foreach ($item in @(@('same','black'), @('same','white'), @('other','black'))) {
+            $raw = @{
+              id = $item[0]; gtype = 'reversi'; finished = $true; created = '2026-12-01T08:00:00Z'
+              players = @(@{id='black';oldR=2100}, @{id='white';oldR=2000})
+              position = @{moves = @(@{m='c4'},@{s='LOSE:TIMEUP'})}
+            } | ConvertTo-Json -Depth 10 -Compress
+            @{source='quest';source_game_id=$item[0];mode=5;player=$item[1];raw_json=$raw} | ConvertTo-Json -Compress
+          }
+          Set-Content -LiteralPath $inputFile -Value $lines -Encoding utf8NoBOM
+          $info = [Diagnostics.ProcessStartInfo]::new((Resolve-Path processor/dist/OthelloScoutProcessor.exe).Path)
+          $info.UseShellExecute = $false
+          foreach ($arg in @('--convert',$root,$inputFile)) { $info.ArgumentList.Add($arg) }
+          $process = [Diagnostics.Process]::Start($info)
+          if (!$process.WaitForExit(60000)) { $process.Kill(); throw 'EXE timed out' }
+          if ($process.ExitCode -ne 0) { throw "EXE failed: $($process.ExitCode)" }
+          $out = Get-ChildItem $root -Directory -Filter 'Scout-processed-*'
+          $rows = @(Get-Content (Join-Path $out.FullName 'scout-processed-0001.ndjson') | ForEach-Object { ConvertFrom-Json $_ })
+          if ($rows.Count -ne 2 -or @($rows | Where-Object {$_.moves[0] -ne 37}).Count -ne 0) {
+            throw 'EXE output violates deduplication or symmetry rules'
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: othello-scout-processor-win-x64
+          path: processor/dist/OthelloScoutProcessor.exe
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/processor-v')
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: othello-scout-processor-win-x64
+          path: dist
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/OthelloScoutProcessor.exe \
+            --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Othello Scout Processor ${GITHUB_REF_NAME#processor-v}" \
+            --notes "Windows x64 向けの単体EXE。管理サイトの生棋譜NDJSONを入力し、同一対局IDの重複除去、初手F5への方向統一、合法手とパスの検証、32 MiB単位の整理済みNDJSON出力を行います。使用方法は processor/README.md を参照してください。"
