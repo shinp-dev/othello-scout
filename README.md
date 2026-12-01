@@ -6,6 +6,8 @@
 
 専用のCloudflare WorkersとD1で、オセロクエストの生棋譜を収集します。管理画面で収集条件を設定し、棋譜を分割してPCに取り出せます。設置・操作・API仕様は [server/README.md](server/README.md) を参照してください。
 
+Windows用の [棋譜整理ツール](processor/README.md) は、管理画面から保存した生棋譜を複数まとめて検証し、同一対局IDの重複を除き、初手F5へ盤面を統一したアップロード用NDJSONを作成します。単体EXEは [GitHub Releases](https://github.com/shinp-dev/othello-scout/releases) から取得できます。
+
 ## GitHub Pages
 Settings → Pages → Build and deployment → Deploy from a branch → main / (root) → Save。
 公開後の予定URL: https://shinp-dev.github.io/othello-scout/
