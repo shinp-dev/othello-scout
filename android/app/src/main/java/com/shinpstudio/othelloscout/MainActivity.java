@@ -15,16 +15,14 @@ import android.widget.FrameLayout;
 import android.webkit.*;
 import android.widget.Toast;
 import java.io.*;
-import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 
 public final class MainActivity extends Activity {
     private static final String HOST = "scout.android.invalid";
     private static final String HOME = "https://" + HOST + "/index.html";
-    private static final int PICK = 10, SAVE = 11, LIMIT = 8 * 1024 * 1024;
+    private static final int SAVE = 11, LIMIT = 8 * 1024 * 1024;
     private WebView web;
-    private ValueCallback<Uri[]> picker;
     private byte[] pendingExport;
     private boolean backPending;
     private AlertDialog exitDialog;
@@ -80,9 +78,6 @@ public final class MainActivity extends Activity {
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
                 Uri uri = req.getUrl();
                 if (HOME.equals(uri.toString())) return false;
-                if (req.isForMainFrame() && "https".equals(uri.getScheme()) && "questgames.net".equals(uri.getHost())) {
-                    try { startActivity(new Intent(Intent.ACTION_VIEW, uri)); } catch (Exception e) { toast("ブラウザを開けません"); }
-                }
                 return true;
             }
             @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest req) {
@@ -91,23 +86,12 @@ public final class MainActivity extends Activity {
                 if (HOME.equals(uri.toString())) {
                     try {
                         Map<String,String> h = new HashMap<>();
-                        h.put("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data: blob: 'self'; base-uri 'none'; form-action 'none'; frame-src 'none'");
+                        h.put("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; img-src data: blob: 'self'; base-uri 'none'; form-action 'none'; frame-src 'none'");
                         h.put("Cache-Control", "no-store");
                         return new WebResourceResponse("text/html", "UTF-8", 200, "OK", h, getAssets().open("index.html"));
                     } catch (IOException e) { return error(500, "Missing app asset"); }
                 }
-                return quest(uri);
-            }
-        });
-        web.setWebChromeClient(new WebChromeClient() {
-            @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams params) {
-                if (picker != null) picker.onReceiveValue(null);
-                picker = cb;
-                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                i.addCategory(Intent.CATEGORY_OPENABLE);
-                i.setType("application/json");
-                try { startActivityForResult(i, PICK); } catch (Exception e) { picker = null; cb.onReceiveValue(null); toast("ファイルを開けません"); }
-                return true;
+                return error(404, "Not found");
             }
         });
         web.loadUrl(HOME);
@@ -136,40 +120,6 @@ public final class MainActivity extends Activity {
                 .create();
             exitDialog.show();
         });
-    }
-
-    private WebResourceResponse quest(Uri uri) {
-        List<String> p = uri.getPathSegments();
-        if (uri.getQuery() != null || uri.getFragment() != null || p.size() < 3 || !"quest-api".equals(p.get(0))) return error(404, "Not found");
-        boolean history = p.size() == 4 && "games".equals(p.get(1)) && ("reversi".equals(p.get(2)) || "reversi1".equals(p.get(2)));
-        boolean game = p.size() == 3 && "game".equals(p.get(1));
-        if (!history && !game) return error(403, "Blocked");
-        String leaf = p.get(p.size()-1);
-        if (!leaf.endsWith(".json") || leaf.length() > 256 || leaf.length() <= 5 || leaf.contains("/") || leaf.contains("\\") || leaf.contains("..") || leaf.chars().anyMatch(c -> c < 32 || c == 127)) return error(400, "Invalid identifier");
-        Uri.Builder target = new Uri.Builder().scheme("https").authority("questgames.net");
-        for (int n = 1; n < p.size(); n++) target.appendPath(p.get(n));
-        HttpURLConnection c = null;
-        try {
-            c = (HttpURLConnection) new URL(target.build().toString()).openConnection();
-            c.setInstanceFollowRedirects(false);
-            c.setConnectTimeout(12000);
-            c.setReadTimeout(15000);
-            c.setRequestProperty("Accept", "application/json");
-            c.setRequestProperty("User-Agent", "OthelloScout-Android/0.1");
-            int code = c.getResponseCode();
-            if (code < 200 || code >= 300) return error(code >= 400 && code <= 599 ? code : 502, "Quest HTTP " + code);
-            if (c.getContentLengthLong() > LIMIT) return error(502, "Response too large");
-            try (InputStream in = c.getInputStream(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-                byte[] buf = new byte[8192];
-                int n;
-                while ((n = in.read(buf)) != -1) {
-                    if (out.size() + n > LIMIT) return error(502, "Response too large");
-                    out.write(buf, 0, n);
-                }
-                return new WebResourceResponse("application/json", "UTF-8", 200, "OK", Collections.singletonMap("Cache-Control", "no-store"), new ByteArrayInputStream(out.toByteArray()));
-            }
-        } catch (Exception e) { return error(502, "Quest connection failed"); }
-        finally { if (c != null) c.disconnect(); }
     }
 
     private WebResourceResponse error(int code, String msg) {
@@ -215,10 +165,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request == PICK && picker != null) {
-            ValueCallback<Uri[]> cb = picker; picker = null;
-            cb.onReceiveValue(result == RESULT_OK && data != null && data.getData() != null ? new Uri[]{data.getData()} : null);
-        } else if (request == SAVE) {
+        if (request == SAVE) {
             byte[] bytes = pendingExport; pendingExport = null;
             if (result != RESULT_OK || data == null || data.getData() == null || bytes == null) return;
             Uri dest = data.getData();
@@ -237,7 +184,6 @@ public final class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33 && backCallback != null) getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback);
         if (exitDialog != null) exitDialog.dismiss();
         if (edax != null) edax.close();
-        if (picker != null) { picker.onReceiveValue(null); picker = null; }
         if (web != null) { web.removeJavascriptInterface("ScoutAndroid"); web.destroy(); }
         super.onDestroy();
     }
