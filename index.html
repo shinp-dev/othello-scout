@@ -101,11 +101,24 @@ function syncPage(){
   $('pageTitle').textContent=pageNames[page];
   $('pageEmpty').hidden=!$('results').hidden||page==='users'||page==='notes'||page==='rate';
 }
-function showPage(next){
-  if(!Object.prototype.hasOwnProperty.call(pageNames,next))return;
-  if(page===next)return;
+const pageHistory=[];
+function activatePage(next){
   page=next;if(page==='rate')refreshPool();if(page==='users')drawPlayers();if(page==='account')updateAccountName();syncPage();window.scrollTo(0,0);
 }
+function showPage(next){
+  if(!Object.prototype.hasOwnProperty.call(pageNames,next)||page===next)return;
+  if(next==='users')pageHistory.length=0;
+  else if(pageHistory.at(-1)===next)pageHistory.pop();
+  else {pageHistory.push(page);if(pageHistory.length>30)pageHistory.shift();}
+  activatePage(next);
+}
+function navigateBack(){
+  if(page==='users')return false;
+  activatePage(pageHistory.pop()||'users');
+  if(page==='users')pageHistory.length=0;
+  return true;
+}
+window.scoutNavigateBack=navigateBack;
 function updateFilterNotices(){
   const ids=['filterColor','filterRate','filterDays'];
   const defaults=['all','all','0'];
