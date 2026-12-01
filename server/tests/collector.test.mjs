@@ -117,6 +117,12 @@ test("auth covers HTML, assets, download and controls; configuration errors fail
   assert.equal((await api("/health", { secret: "" })).status, 200);
   const page = await api("/admin", { headers: { Authorization: "Basic " + btoa("admin:" + token) } });
   assert.equal(await page.text(), "admin page"); assert.match(page.headers.get("Cache-Control"), /no-store/);
+  assert.equal(page.headers.get("Strict-Transport-Security"), "max-age=31536000");
+  const insecure = await handle(new Request("http://scout.test/admin/?q=1"), {}, assets, registry);
+  assert.equal(insecure.status, 308);
+  assert.equal(insecure.headers.get("Location"), "https://scout.test/admin/?q=1");
+  assert.equal(insecure.headers.get("WWW-Authenticate"), null);
+  assert.equal((await handle(new Request("http://localhost:8787/health"), {}, assets, registry)).status, 200);
   for (const headers of [{ Origin: "https://other.test" }, { "X-Scout-Request": "" }]) {
     assert.equal((await api("/api/collector/start", { method: "POST", headers })).status, 403);
   }
