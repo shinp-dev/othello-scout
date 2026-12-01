@@ -50,8 +50,8 @@ android {
         applicationId 'com.shinpstudio.othelloscout'
         minSdk 26
         targetSdk 35
-        versionCode 4
-        versionName '0.3.1'
+        versionCode 5
+        versionName '0.3.2'
         testInstrumentationRunner 'com.shinpstudio.othelloscout.DistributionInstrumentation'
     }
     compileOptions {
@@ -62,9 +62,20 @@ android {
     sourceSets.main.assets.srcDir(edaxOutput.map { it.dir('assets') })
     sourceSets.main.jniLibs.srcDir(edaxOutput.map { it.dir('jni') })
 }
-def syncScout = tasks.register('syncScoutAssets', Copy) {
-    from(rootProject.file('../index.html'))
-    into(layout.buildDirectory.dir('generated/scoutAssets'))
-    doFirst { if (!rootProject.file('../index.html').isFile()) throw new GradleException('Missing web index.html') }
+def syncScout = tasks.register('syncScoutAssets') {
+    def source = rootProject.file('../index.html')
+    def target = layout.buildDirectory.file('generated/scoutAssets/index.html')
+    inputs.file(source)
+    outputs.file(target)
+    doLast {
+        def html = source.getText('UTF-8')
+        html = html.replaceAll(/(?s)<!-- WEB_ONLY_BEGIN -->.*?<!-- WEB_ONLY_END -->/, '')
+        html = html.replaceAll(/(?s)\/\* WEB_ONLY_BEGIN \*\/.*?\/\* WEB_ONLY_END \*\//, '')
+        if (['WEB_ONLY_', 'questgames.net', '/quest-api', 'id="loadPanel"', 'id="distUse"'].any { html.contains(it) })
+            throw new GradleException('Legacy acquisition leaked into Android assets')
+        def out = target.get().asFile
+        out.parentFile.mkdirs()
+        out.setText(html, 'UTF-8')
+    }
 }
 tasks.named('preBuild').configure { dependsOn(syncScout, prepareEdax) }

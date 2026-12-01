@@ -37,8 +37,25 @@ jobs:
           node --check /tmp/scout.mjs
       - name: Build debug APK
         run: gradle -p android :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest -PscoutWithoutEdax --no-daemon
-      - name: Verify bundled UI
-        run: unzip -p android/app/build/outputs/apk/debug/app-debug.apk assets/index.html | cmp - index.html
+      - name: Verify bundled distribution-only UI
+        run: |
+          unzip -p android/app/build/outputs/apk/debug/app-debug.apk assets/index.html > /tmp/scout-android.html
+          cmp /tmp/scout-android.html android/app/build/generated/scoutAssets/index.html
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          web = Path('index.html').read_text()
+          html = Path('/tmp/scout-android.html').read_text()
+          assert 'questgames.net' in web
+          for token in ('questgames.net', '/quest-api', 'id="loadPanel"', 'id="distUse"', 'WEB_ONLY_', 'function api(', 'function saveCache('):
+              assert token not in html, token
+          for token in ('id="distSync"', 'distributionAccount', 'distributionPool', 'engineIdentity'):
+              assert token in html, token
+          match = re.search(r'<script type="module">(.*?)</script>', html, re.S)
+          assert match
+          Path('/tmp/scout-android.mjs').write_text(match.group(1))
+          PY
+          node --check /tmp/scout-android.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: othello-scout-ui-only-debug
