@@ -2,6 +2,10 @@
 
 個人用の軽量棋譜研究サイト。Web版は統計・棋譜再生、Android版はEdaxの局面解析にも対応。
 
+## 棋譜の収集・管理サーバー
+
+専用のCloudflare WorkersとD1で、オセロクエストの生棋譜を収集します。管理画面で収集条件を設定し、棋譜を分割してPCに取り出せます。設置・操作・API仕様は [server/README.md](server/README.md) を参照してください。
+
 ## GitHub Pages
 Settings → Pages → Build and deployment → Deploy from a branch → main / (root) → Save。
 公開後の予定URL: https://shinp-dev.github.io/othello-scout/

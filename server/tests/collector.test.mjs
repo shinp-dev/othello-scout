@@ -1,0 +1,156 @@
+import { beforeEach, afterEach, test } from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { createHmac } from "node:crypto";
+import { getPlatformProxy } from "wrangler";
+import { handle } from "../src/app.mjs";
+import { tick, setEnabled, settings, status } from "../src/collector.mjs";
+import { digest } from "../src/transfer.mjs";
+import { HttpError } from "../src/io.mjs";
+
+const migration = await readFile(new URL("../migrations/0001_raw_collector.sql", import.meta.url), "utf8");
+const assets = { html: "admin page", css: "css", js: "script" };
+const token = "a".repeat(42);
+const verifier = createHmac("sha256", token).update("othello-scout/admin/v1").digest("hex");
+let platform, db, time, adapter, registry;
+const clock = () => time;
+const raw = '{ "id":"g", "gtype":"reversi", "finished":true, "position":{"moves":[{"m":"f5","t":40}]} }';
+const cfg = { rankFrom: 2, rankTo: 2, modes: [5], interval: 5 };
+const run = (kind = "manual") => tick(db, "quest", kind, registry, clock);
+function api(path, { method = "GET", body, headers = {}, secret = verifier } = {}) {
+  return handle(new Request("https://scout.test" + path, {
+    method, body, headers: { Authorization: "Bearer " + token, "X-Scout-Request": "admin", ...headers }
+  }), { DB: db, ADMIN_VERIFIER: secret }, assets, registry);
+}
+beforeEach(async () => {
+  platform = await getPlatformProxy({ configPath: "wrangler.jsonc", persist: false, remoteBindings: false, envFiles: [] });
+  db = platform.env.DB;
+  await db.batch(migration.split(";").map(q => q.trim()).filter(Boolean).map(q => db.prepare(q)));
+  time = Date.parse("2026-12-01T01:00:00Z");
+  adapter = { pageSize: 20, ranking: async () => ({ total: 2, players: [{ id: "one", rank: 1 }, { id: "two", rank: 2 }] }),
+    history: async (_mode, id) => { assert.equal(id, "two"); return ["g", "g"]; }, game: async () => raw };
+  registry = new Map([["quest", adapter]]);
+});
+afterEach(async () => { if (platform) await platform.dispose(); });
+
+test("range filter, pause/resume, raw duplicates, exact payload, stable export under append", async () => {
+  await settings(db, "quest", cfg);
+  assert.equal((await run("cron")).outcome, "waiting");
+  assert.equal((await run()).stage, "ranking");
+  time += 10000; await setEnabled(db, "quest", true);
+  assert.equal((await run("cron")).stage, "history");
+  await setEnabled(db, "quest", false);
+  time += 300000;
+  assert.equal((await run("cron")).outcome, "waiting");
+  assert.equal((await run()).saved, 1);
+  const page = await api("/api/raw/export?after=0&limit=1");
+  assert.equal(page.headers.get("X-Export-Head"), "1");
+  assert.equal(JSON.parse(await page.text()).raw_json, raw);
+  time += 10001;
+  assert.equal((await run()).saved, 1);
+  assert.equal(await (await api("/api/raw/export?head=1&after=1")).text(), "");
+  const full = await api("/api/raw/export?limit=1");
+  assert.equal(full.headers.get("X-Has-More"), "true");
+  const second = await api("/api/raw/export?head=2&after=1&limit=1");
+  assert.equal(JSON.parse(await second.text()).source_game_id, "g");
+  assert.equal((await api("/api/raw/export?head=3")).status, 409);
+  const stats = await status(db, "quest", time);
+  assert.equal(stats.total, 2); assert.equal(stats.today, 2);
+  assert.equal((await status(db, "quest", time + 86400000)).today, 0);
+});
+
+test("concurrent manual/cron, stale completion after a settings change and lease takeover", async () => {
+  const { promise: started, resolve: entered } = Promise.withResolvers();
+  const { promise: released, resolve: release } = Promise.withResolvers();
+  adapter.ranking = async () => { entered(); await released; return { total: 1, players: [{ id: "stale", rank: 1 }] }; };
+  await setEnabled(db, "quest", true);
+  const slow = run("cron"); await started;
+  assert.equal((await run()).outcome, "waiting");
+  await settings(db, "quest", cfg);
+  time += 61000;
+  adapter.ranking = async () => ({ total: 2, players: [{ id: "two", rank: 2 }] });
+  assert.equal((await run()).outcome, "ok");
+  release(); assert.equal((await slow).outcome, "superseded");
+  const s = await status(db, "quest", time);
+  assert.equal(s.cursors[0].rank, 2); assert.equal(s.logs.length, 1);
+});
+
+test("both clocks alternate, administrative interval edits preserve cursors; new ranges reset them", async () => {
+  await run(); time += 10000; await run();
+  const before = await status(db, "quest", time);
+  assert.deepEqual(before.cursors.map(c => [c.mode, c.stage]), [[1, "history"], [5, "history"]]);
+  await settings(db, "quest", { rankFrom: 1, rankTo: 500, modes: [1], interval: 15 });
+  assert.deepEqual((await status(db, "quest", time)).cursors, before.cursors);
+  await settings(db, "quest", cfg);
+  assert.equal((await status(db, "quest", time)).cursors.length, 0);
+});
+
+test("429 and Retry-After persist across manual/start/stop/settings, and quota gates manual runs", async () => {
+  const retry = time + 2 * 86400000;
+  adapter.ranking = async () => { throw new HttpError(429, "Quest HTTP 429", retry); };
+  assert.equal((await run()).retryAt, retry);
+  await setEnabled(db, "quest", true); await setEnabled(db, "quest", false); await settings(db, "quest", cfg);
+  time += 86400000; assert.equal((await run()).outcome, "waiting");
+  assert.equal((await status(db, "quest", time)).cursors.length, 0);
+  time = retry;
+  await db.prepare("UPDATE collector_state SET quota_day=?,steps=1440").bind(new Date(time).toISOString().slice(0,10)).run();
+  assert.equal((await run()).outcome, "waiting");
+});
+
+test("unavailable games advance; a failed D1 append rolls back cursor, count and log", async () => {
+  await settings(db, "quest", cfg);
+  await run(); time += 10000; await run(); time += 10000;
+  adapter.game = async () => { throw new HttpError(404, "absent"); };
+  assert.equal((await run()).outcome, "skipped"); time += 10000;
+  adapter.game = async () => "invalid json"; // SQLite rejects it inside the same D1 batch.
+  await assert.rejects(run());
+  const s = await status(db, "quest", time);
+  assert.equal(s.total, 0); assert.equal(s.cursors[0].gamesLeft, 1); assert.equal(s.logs.length, 3);
+  time += 61000; adapter.game = async () => raw; assert.equal((await run()).saved, 1);
+});
+
+test("auth covers HTML, assets, download and controls; configuration errors fail closed", async () => {
+  for (const path of ["/", "/admin/app.js", "/api/status", "/api/raw/export", "/api/uploads"]) {
+    assert.equal((await api(path, { headers: { Authorization: "Bearer bad" } })).status, 401);
+  }
+  assert.equal((await api("/admin", { secret: "" })).status, 503);
+  assert.equal((await api("/health", { secret: "" })).status, 200);
+  const page = await api("/admin", { headers: { Authorization: "Basic " + btoa("admin:" + token) } });
+  assert.equal(await page.text(), "admin page"); assert.match(page.headers.get("Cache-Control"), /no-store/);
+  for (const headers of [{ Origin: "https://other.test" }, { "X-Scout-Request": "" }]) {
+    assert.equal((await api("/api/collector/start", { method: "POST", headers })).status, 403);
+  }
+  assert.equal((await api("/api/settings", { method: "PUT", body: JSON.stringify({ ...cfg, modes: [] }) })).status, 400);
+  assert.equal((await api("/api/collector/start", { method: "POST" })).status, 200);
+  assert.equal((await (await api("/api/status")).json()).enabled, true);
+});
+
+test("two-part immutable upload, validation, concurrent replay, resume, and atomic publication", async () => {
+  const a = '{"source":"quest","id":"一","mode":5,"moves":[37,43,-1]}\r\n';
+  const b = '{"source":"quest","id":"two","mode":1,"moves":[20]}';
+  const size = n => Buffer.byteLength(n);
+  const aHash = await digest(a), bHash = await digest(b);
+  const id = await digest(await digest("0".repeat(64) + ":" + aHash) + ":" + bHash);
+  const base = "/api/uploads/" + id;
+  const start = () => api("/api/uploads", { method: "POST", body: JSON.stringify({ name: "test.ndjson", size: size(a+b), id }) });
+  const put = async (offset, body, sha) => api(base + "/part?offset=" + offset, {
+    method: "PUT", body, headers: { "X-Part-SHA256": sha ?? await digest(body) }
+  });
+  const publish = () => api(base + "/publish", { method: "POST" });
+  assert.equal((await start()).status, 200);
+  assert.equal((await put(size(a), b)).status, 409);
+  assert.equal((await put(0, a, "incorrect")).status, 400);
+  assert.equal((await put(0, '{"oops":1}\n')).status, 400);
+  const replay = await Promise.all([put(0, a), put(0, a)]);
+  assert.deepEqual(replay.map(r => r.status), [200, 200]);
+  assert.equal((await (await start()).json()).received, size(a));
+  assert.equal((await publish()).status, 409);
+  assert.equal((await api(base + "/part")).status, 404);
+  assert.equal((await put(0, a.replace("一", "二"))).status, 409);
+  assert.equal((await put(size(a), b)).status, 200);
+  assert.equal((await (await publish()).json()).records, 2);
+  assert.equal((await publish()).status, 200);
+  assert.equal(await (await api(base + "/part")).text(), a);
+  assert.equal(await (await api(base + "/part?offset=" + size(a))).text(), b);
+  assert.equal((await status(db, "quest", time)).total, 0);
+});

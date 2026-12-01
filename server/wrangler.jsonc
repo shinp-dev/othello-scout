@@ -1,0 +1,18 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "othello-scout-api",
+  "main": "src/worker.mjs",
+  "compatibility_date": "2026-11-27",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "triggers": { "crons": ["* * * * *"] },
+  "observability": { "enabled": true, "head_sampling_rate": 0.05 },
+  "d1_databases": [{
+    "binding": "DB",
+    "database_name": "othello-scout-raw",
+    "database_id": "6f403983-06a9-4abe-8cae-0bfb79d71b26",
+    "migrations_dir": "migrations"
+  }],
+  "rules": [{ "type": "Text", "globs": ["**/*.html", "**/*.css", "**/*.client.js"], "fallthrough": true }]
+}
