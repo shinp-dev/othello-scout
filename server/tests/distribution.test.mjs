@@ -33,10 +33,23 @@ test("immutable delta, scoped index, pending invisibility, retries, correction, 
       return {u,body,parts,hashes};
     }
     async function put(f,i,offset){return val("/uploads/"+f.u.id+"/part?offset="+offset,"PUT",f.parts[i],true,{"X-Part-SHA256":f.hashes[i]});}
+    // Actual parallel requests from two PCs racing to acquire the same raw batch.
+    const race=[await row("race-a"),await row("race-b")];
+    const raceBodies=await Promise.all(race.map(async r=>{
+      const text=JSON.stringify(r)+"\n",h=await digest(text);
+      return {dataset,hash:await digest("0".repeat(64)+":"+h),size:new TextEncoder().encode(text).length,from:0,through:3};
+    }));
+    const raced=await Promise.all(raceBodies.map(body=>api("/uploads","POST",body)));
+    assert.deepEqual(raced.map(r=>r.status).sort(),[200,409]);
+    const won=await raced.find(r=>r.status===200).json();
+    await val("/uploads/"+won.id+"/abandon","POST");
     const a=await row("a"),b=await row("b");
     const f=await prepare([a,b],0,3);
     assert.equal((await api("/lookup","POST",{dataset,keys:[["quest","a"]]},false)).status,401);
-    await put(f,0,0);await put(f,0,0); // retry
+    const sends=await Promise.all([0,1].map(()=>api("/uploads/"+f.u.id+"/part?offset=0","PUT",f.parts[0],true,{"X-Part-SHA256":f.hashes[0]})));
+    assert(sends.some(r=>r.status===200));assert(sends.every(r=>r.status===200||r.status===409));
+    await put(f,0,0); // retry after concurrent transfer
+    assert.equal((await val("/status")).active.received,f.parts[0].length);
     assert.equal((await val("/manifest","GET",undefined,false)).files.length,0);
     assert.equal((await val("/lookup","POST",{dataset,keys:[["quest","a"]]})).length,0);
     assert.equal((await api("/files/"+f.u.id+"/part?offset=0","GET",undefined,false)).status,404);

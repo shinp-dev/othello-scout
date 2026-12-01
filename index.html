@@ -332,7 +332,9 @@ let listLimit=60;
 function drawPlayers(){
   const info=nativeInfo();
   if(info.dataset){
-    const d=JSON.parse(window.ScoutAndroid.distributionPlayers(nativeMode($('listMode').value),$('listSort').value,$('listSearch').value,listLimit)||'{}');
+        const query=$('listSearch').value.trim().toLowerCase();
+    const aliases=query?profiles().filter(p=>(p.name||'').toLowerCase().includes(query)).map(p=>playerKey(p.id)).slice(0,512):[];
+    const d=JSON.parse(window.ScoutAndroid.distributionPlayers(nativeMode($('listMode').value),$('listSort').value,query,listLimit,JSON.stringify(aliases))||'{}');
     const items=d.items||[];const notes=new Map(profiles().map(p=>[playerKey(p.id),p.name||'']));
     $('listCount').textContent=(d.matched||0)+'人・'+(d.games||0)+'局（端末SQLite）';
     $('playerList').innerHTML=items.map(p=>'<button type="button" data-player-id="'+esc(p.id)+'"><span><strong>'+esc(p.id)+'</strong><small>'+esc(notes.get(p.id)||'')+'</small></span><span class="player-rating">'+(p.rating===null?'—':Math.round(p.rating))+'<small>'+p.count+'局　›</small></span></button>').join('')||'<p class="muted">該当ユーザーなし</p>';

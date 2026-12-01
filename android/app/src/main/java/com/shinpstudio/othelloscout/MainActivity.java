@@ -188,7 +188,7 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public String distributionPool(int mode,String prefix,String band) { try { return distribution.pool(mode,prefix,band); } catch(Exception e) { return "{}"; } }
         @JavascriptInterface public String distributionAccountPool(int mode,String id,String color,String band,int days,String prefix) { try { return distribution.accountPool(mode,id.toLowerCase(java.util.Locale.ROOT),color,band,days,prefix); } catch(Exception e) { return "{}"; } }
         @JavascriptInterface public String distributionAccount(int mode,String id,int limit) { try { return distribution.account(mode,id.toLowerCase(java.util.Locale.ROOT),limit).toString(); } catch(Exception e) { return "[]"; } }
-        @JavascriptInterface public String distributionPlayers(int mode,String sort,String search,int limit) { try { return distribution.players(mode,sort,search,limit).toString(); } catch(Exception e) { return "{}"; } }
+        @JavascriptInterface public String distributionPlayers(int mode,String sort,String search,int limit,String nicknameIds) { try { return distribution.players(mode,sort,search,limit,nicknameIds).toString(); } catch(Exception e) { return "{}"; } }
         @JavascriptInterface public String engineIdentity() { return edax == null ? "" : edax.identity(); }
         @JavascriptInterface public void analyze(int token, String board, int side, int level, int time, int threads, String book) {
             if (edax != null) edax.analyze(token, board, side, level, time, threads, book);
