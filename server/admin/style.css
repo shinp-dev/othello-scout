@@ -276,16 +276,37 @@ form>button,section>p+form {
   margin-top:14px;
 }
 
-#message:not(:empty) {
+:is(#message, #ngMessage):not(:empty) {
   background:#e4eee6;
   border-left:3px solid #508363;
   padding:10px 14px;
   margin-bottom:16px;
 }
 
-#message.error {
+:is(#message, #ngMessage).error {
   color:#8b281d;
   border-color:#b24936;
+}
+
+#ngForm .inline {
+  align-items:end;
+}
+
+#ngPlayer {
+  width:16em;
+  max-width:100%;
+  color:inherit;
+  border:1px solid #9db0a3;
+  border-radius:6px;
+  padding:7px 8px;
+}
+
+#ngMessage:empty {
+  display:none;
+}
+
+#ngPagination {
+  margin-top:12px;
 }
 
 #uploadInfo,#exportInfo,#last {

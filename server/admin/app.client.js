@@ -6,6 +6,7 @@ const when = n => n ? fmt.format(n) : "—";
 let data;
 let busy = false;
 let editing = false;
+let ngOffset = 0;
 
 async function request(path, method = "GET", body, headers = {}) {
   const res = await fetch(path, { method, body, headers: { "X-Scout-Request": "admin", ...headers } });
@@ -17,20 +18,30 @@ function message(text, error = false) {
   el("message").textContent = text;
   el("message").classList.toggle("error", error);
 }
+function ngMessage(text, error = false) {
+  el("ngMessage").textContent = text;
+  el("ngMessage").classList.toggle("error", error);
+}
 function lock(value) {
   busy = value;
   document.querySelectorAll("button").forEach(b => { b.disabled = value || (!data && b.id !== "refresh"); });
   if (!value && data?.roundActive) el("run").disabled = true;
+  el("ngPrev").disabled = value || !data || ngOffset === 0;
+  el("ngNext").disabled = value || !data || ngOffset + data.ngPageSize >= data.ngCount;
 }
-async function action(fn) {
+async function action(fn, reportError = message) {
   if (busy) return;
   lock(true);
   try { await fn(); }
-  catch (e) { message(e.message, true); }
+  catch (e) { reportError(e.message, true); }
   finally { lock(false); }
 }
 async function refresh() {
-  data = await (await request("/api/status")).json();
+  data = await (await request("/api/status?ngOffset=" + ngOffset)).json();
+  if (ngOffset > 0 && ngOffset >= data.ngCount) {
+    ngOffset = Math.max(0, Math.floor((data.ngCount - 1) / data.ngPageSize) * data.ngPageSize);
+    data = await (await request("/api/status?ngOffset=" + ngOffset)).json();
+  }
   const paused = data.retryAt > Date.now();
   el("state").textContent = paused && (data.enabled || data.roundActive) ? "再試行まで待機中" :
     data.roundActive ? (data.roundTrigger === "manual" ? "手動収集中" : "自動収集中") :
@@ -65,15 +76,27 @@ async function refresh() {
     const tr = document.createElement("tr"); const td = tr.insertCell(); td.colSpan = 6; td.textContent = "実行履歴はまだありません。"; rows.push(tr);
   }
   el("logs").replaceChildren(...rows);
-  el("ngCount").textContent = data.ngCount.toLocaleString("ja-JP") + " 人を除外中" + (data.ngCount > 100 ? "（最新100人を表示）" : "");
+  el("ngCount").textContent = data.ngCount.toLocaleString("ja-JP") + " 人を除外中" +
+    (data.ngCount > data.ngPageSize ? "（" + (ngOffset + 1) + "〜" + (ngOffset + data.ngPlayers.length) + "人目）" : "");
+  el("ngPagination").hidden = data.ngCount <= data.ngPageSize;
   const ngRows = data.ngPlayers.map(r => {
     const tr = document.createElement("tr");
-    for (const value of [r.player,when(r.created_at),r.mode + "分・" + phase[r.stage],r.reason]) tr.insertCell().textContent = value;
-    const button = document.createElement("button");button.textContent = "解除";
-    button.onclick = () => action(async () => { await releaseNg(r.player); });
-    tr.insertCell().append(button);return tr;
+    const method = r.stage === "manual" ? "手動" : "自動・" + r.mode + "分 " + phase[r.stage];
+    for (const value of [r.player, when(r.created_at), method, r.reason]) tr.insertCell().textContent = value;
+    const button = document.createElement("button");
+    button.textContent = "解除";
+    button.setAttribute("aria-label", r.player + " のNG登録を解除");
+    button.onclick = () => action(() => releaseNg(r.player), ngMessage);
+    tr.insertCell().append(button);
+    return tr;
   });
-  if (!ngRows.length) { const tr = document.createElement("tr");const td = tr.insertCell();td.colSpan=5;td.textContent="除外中のユーザーはありません。";ngRows.push(tr); }
+  if (!ngRows.length) {
+    const tr = document.createElement("tr");
+    const td = tr.insertCell();
+    td.colSpan = 5;
+    td.textContent = "除外中のユーザーはありません。";
+    ngRows.push(tr);
+  }
   el("ngRows").replaceChildren(...ngRows);
   const d=await (await request("/api/distribution/status")).json();
   el("valid").textContent=d.validCount.toLocaleString();
@@ -92,12 +115,36 @@ async function refresh() {
   }));
 }
 async function releaseNg(player) {
-  if (!confirm(player + " のNG登録を解除しますか？")) return;
-  await send("/api/collector/ng","DELETE",{player});
-  message("NG登録を解除しました。次のランキング取得から再び収集対象になります。");
+  if (!confirm(player + " のNG登録を解除しますか？")) return false;
+  const { removed } = await send("/api/collector/ng", "DELETE", { player });
+  ngMessage(removed ? player + " のNG登録を解除しました。" : player + " はNGリストにありません。");
   await refresh();
+  return true;
 }
-el("ngRemove").onsubmit = e => { e.preventDefault();action(async () => {await releaseNg(el("ngPlayer").value.trim());el("ngPlayer").value="";}); };
+el("ngForm").onsubmit = e => {
+  e.preventDefault();
+  action(async () => {
+    const input = el("ngPlayer");
+    const player = input.value.trim();
+    if (e.submitter?.value === "remove") {
+      if (await releaseNg(player)) input.value = "";
+      return;
+    }
+    const { added } = await send("/api/collector/ng", "POST", { player });
+    ngMessage(player + (added ? " をNGリストに追加しました。" : " はすでに登録されています。"));
+    input.value = "";
+    ngOffset = 0;
+    await refresh();
+  }, ngMessage);
+};
+el("ngPrev").onclick = () => action(async () => {
+  ngOffset = Math.max(0, ngOffset - data.ngPageSize);
+  await refresh();
+}, ngMessage);
+el("ngNext").onclick = () => action(async () => {
+  ngOffset += data.ngPageSize;
+  await refresh();
+}, ngMessage);
 el("refresh").onclick = () => action(refresh);
 el("toggle").onclick = () => action(async () => {
   const enabled = !(data.enabled || data.roundActive);
