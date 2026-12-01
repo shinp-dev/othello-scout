@@ -9,6 +9,11 @@ const playerId = /^[A-Za-z0-9_.:@-]{1,80}$/;
 const gameId = /^[A-Za-z0-9_-]{1,100}$/;
 export const pageSize = 20;
 
+// A verified target-specific response, distinct from unknown schema errors or throttling.
+export class QuestTargetUnavailable extends Error {
+  constructor(message) { super(message); this.name = "QuestTargetUnavailable"; }
+}
+
 function valid(condition, label) {
   if (!condition) throw new Error("Quest応答を確認してください (" + label + ")");
 }
@@ -103,6 +108,7 @@ export function questSource(request = fetch) {
       valid(gameId.test(id), "game ID");
       const body = await read(web + "/game/" + id + ".json", AbortSignal.timeout(12000), 32 * 1024);
       const g = JSON.parse(body);
+      if (g?.error === "Game not found" && Object.keys(g).length === 1) throw new QuestTargetUnavailable("Quest: Game not found");
       valid(g?.id === id && g.gtype === types[mode] && typeof g.finished === "boolean", "game");
       if (!g.finished) return null;
       valid(Array.isArray(g.position?.moves), "finished game");

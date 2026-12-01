@@ -1,5 +1,5 @@
 import { HttpError, integer, sql } from "./io.mjs";
-import { sources } from "./quest.mjs";
+import { sources, QuestTargetUnavailable } from "./quest.mjs";
 
 const minute = 60000;
 const guard = "EXISTS (SELECT 1 FROM collector_state WHERE source=? AND lease=?)";
@@ -53,24 +53,50 @@ export async function setEnabled(db, source, enabled) {
   ]);
 }
 
-async function advance(adapter, cfg, mode, position) {
+const playerKey = id => id.toLowerCase();
+const targetError = e => e instanceof QuestTargetUnavailable || ([404,410].includes(e.status) && !e.retryAt);
+function skipPlayer(position) {
+  position.games = [];
+  position.players.shift();
+}
+
+export async function removeNg(db, source, player) {
+  if (typeof player !== "string" || !/^[A-Za-z0-9_.:@-]{1,80}$/.test(player))
+    throw new HttpError(400, "ユーザーIDを確認してください");
+  await sql(db, "DELETE FROM collector_ng WHERE source=? AND player_key=?", source,playerKey(player)).run();
+}
+
+async function advance(adapter, cfg, mode, position, ng, loadNg) {
   const stage = stageOf(position);
   let raw = null;
   let detail;
   let outcome = "ok";
   const target = position.players[0];
+  if (target && ng.has(playerKey(target.id))) {
+    skipPlayer(position);
+    return { stage, raw: null, detail: "NG除外 " + target.id, outcome: "skipped" };
+  }
+  function exclude(e, gameId = null) {
+    ng.add(playerKey(target.id));
+    skipPlayer(position);
+    const reason = e instanceof QuestTargetUnavailable ? e.message : "Quest HTTP " + e.status;
+    return { stage, raw: null, detail: "NG登録 " + target.id + "・" + reason,
+      outcome: "skipped", ngEntry: { player: target.id, key: playerKey(target.id), mode, stage, gameId, reason } };
+  }
   if (stage === "ranking") {
     const page = Math.floor((position.nextRank - 1) / adapter.pageSize);
     const { players, total } = await adapter.ranking(mode, page);
-    position.players = players.filter(p => p.rank >= position.nextRank && p.rank <= cfg.rank_to);
+    const inRange = players.filter(p => p.rank >= position.nextRank && p.rank <= cfg.rank_to);
+    await loadNg(inRange);
+    position.players = inRange.filter(p => !ng.has(playerKey(p.id)));
     const next = (page + 1) * adapter.pageSize + 1;
     position.nextRank = next <= Math.min(total, cfg.rank_to) ? next : cfg.rank_from;
-    detail = "ページ " + (page + 1) + "・対象 " + position.players.length + " 人";
+    detail = "ページ " + (page + 1) + "・対象 " + position.players.length + " 人" + (inRange.length > position.players.length ? "・NG除外 " + (inRange.length-position.players.length) + " 人" : "");
   } else if (stage === "history") {
     try { position.games = await adapter.history(mode, target.id); }
     catch (e) {
-      if (e.status !== 404 && e.status !== 410) throw e;
-      outcome = "skipped";
+      if (targetError(e)) return exclude(e);
+      throw e;
     }
     detail = target.rank + "位 " + target.id + "・" + position.games.length + " 局";
     if (!position.games.length) position.players.shift();
@@ -81,8 +107,8 @@ async function advance(adapter, cfg, mode, position) {
       if (body !== null) raw = { id, player: target.id, rank: target.rank, body };
       detail = id + (raw ? " 保存" : " 未終了");
     } catch (e) {
-      if (e.status !== 404 && e.status !== 410) throw e;
-      detail = id + " HTTP " + e.status;
+      if (targetError(e)) return exclude(e, id);
+      throw e;
     }
     if (!raw) outcome = "skipped";
     position.games.shift();
@@ -123,6 +149,19 @@ export async function tick(db, source, trigger = "cron", registry = sources, clo
   ]);
   const cfg = configuration.results[0];
   const positions = new Map(cursors.results.map(c => [c.mode, JSON.parse(c.position)]));
+  // Only look up player keys already in the cursors or the current ranking page.
+  // Avoid scanning the full persistent exclusion table on every collection batch.
+  const ng = new Set();
+  const checked = new Set();
+  async function loadNg(players) {
+    const keys = [...new Set(players.map(p => playerKey(p.id)).filter(k => !checked.has(k)))];
+    if (!keys.length) return;
+    const rows = await sql(db, `SELECT player_key FROM collector_ng WHERE source=?
+      AND player_key IN (SELECT value FROM json_each(?))`,source,JSON.stringify(keys)).all();
+    for (const row of rows.results) ng.add(row.player_key);
+    for (const key of keys) checked.add(key);
+  }
+  await loadNg([...positions.values()].flatMap(p => p.players));
   const touched = new Set();
   const results = [];
   let lastMode = row.last_mode;
@@ -133,7 +172,7 @@ export async function tick(db, source, trigger = "cron", registry = sources, clo
     const mode = cfg.five_min && (!cfg.one_min || lastMode !== 5) ? 5 : 1;
     const position = positions.get(mode) ?? firstPosition(cfg.rank_from);
     const stage = stageOf(position);
-    const cost = stage === "ranking" ? 6 : 1; // Guest ranking includes handshake, polls and disconnect.
+    const cost = stage === "ranking" ? 6 : ng.has(playerKey(position.players[0].id)) ? 0 : 1; // Guest ranking includes handshake, polls and disconnect.
     if (requests + cost > maxRequests || (i > 0 && clock() - now >= maxRunMs)) break;
     if (i > 0) {
       await delay(750);
@@ -142,7 +181,7 @@ export async function tick(db, source, trigger = "cron", registry = sources, clo
     }
     requests += cost;
     try {
-      const step = await advance(registry.get(source), cfg, mode, position);
+      const step = await advance(registry.get(source), cfg, mode, position, ng, loadNg);
       results.push({ ...step, mode, at: clock() });
       positions.set(mode, position);
       touched.add(mode);
@@ -161,8 +200,10 @@ export async function tick(db, source, trigger = "cron", registry = sources, clo
   const statements = [];
   const logEntries = [];
   const rawEntries = [];
+  const ngEntries = [];
   let saved = 0, todaySaved = 0;
-  for (const { raw, mode, stage, outcome, detail, at } of results) {
+  for (const { raw, mode, stage, outcome, detail, at, ngEntry } of results) {
+    if (ngEntry) ngEntries.push({ ...ngEntry, at });
     if (raw) {
       rawEntries.push({ ...raw, mode, at });
       saved++;
@@ -174,6 +215,11 @@ export async function tick(db, source, trigger = "cron", registry = sources, clo
     SELECT ?,json_extract(value,'$.id'),json_extract(value,'$.mode'),json_extract(value,'$.player'),
     json_extract(value,'$.rank'),json_extract(value,'$.at'),json_extract(value,'$.body')
     FROM json_each(?) WHERE ${guard}`, source, JSON.stringify(rawEntries), source, token));
+  if (ngEntries.length) statements.push(sql(db, `INSERT INTO collector_ng(source,player_key,player,mode,stage,game_id,reason,created_at)
+    SELECT ?,json_extract(value,'$.key'),json_extract(value,'$.player'),json_extract(value,'$.mode'),
+      json_extract(value,'$.stage'),json_extract(value,'$.gameId'),json_extract(value,'$.reason'),json_extract(value,'$.at')
+      FROM json_each(?) WHERE ${guard} ON CONFLICT(source,player_key) DO NOTHING`,
+    source, JSON.stringify(ngEntries), source, token));
   for (const mode of touched) statements.push(sql(db, `INSERT INTO collector_cursors(source,mode,position) SELECT ?,?,? WHERE ${guard}
     ON CONFLICT(source,mode) DO UPDATE SET position=excluded.position`, source, mode, JSON.stringify(positions.get(mode)), source, token));
   if (failure) logEntries.push({ ...failure, outcome: "error" });
@@ -207,13 +253,15 @@ function trimLogs(db) {
 }
 
 export async function status(db, source, now = Date.now()) {
-  const [cfg, state, cursors, logs, uploads] = await db.batch([
+  const [cfg, state, cursors, logs, uploads, ng, ngCount] = await db.batch([
     sql(db, "SELECT * FROM collector_settings WHERE source=?", source),
     sql(db, `SELECT next_at,retry_at,lease_until,last_at,last_mode,total,count_day,day_total,quota_day,steps,manual_after,
       batch_ceiling,round_total,round_remaining,round_saved,round_started_at,round_trigger FROM collector_state WHERE source=?`, source),
     sql(db, "SELECT mode,position FROM collector_cursors WHERE source=? ORDER BY mode", source),
     sql(db, "SELECT at,trigger_kind,mode,stage,outcome,detail FROM collector_logs WHERE source=? ORDER BY id DESC LIMIT 30", source),
-    db.prepare("SELECT id,name,size,received,parts,records,published_at FROM uploads ORDER BY created_at DESC,id LIMIT 20")
+    db.prepare("SELECT id,name,size,received,parts,records,published_at FROM uploads ORDER BY created_at DESC,id LIMIT 20"),
+    sql(db, "SELECT player,mode,stage,game_id,reason,created_at FROM collector_ng WHERE source=? ORDER BY created_at DESC,player_key LIMIT 100",source),
+    sql(db, "SELECT COUNT(*) AS count FROM collector_ng WHERE source=?",source)
   ]);
   const s = state.results[0];
   const c = cfg.results[0];
@@ -231,6 +279,6 @@ export async function status(db, source, now = Date.now()) {
       const p = JSON.parse(r.position);
       return { mode: r.mode, stage: stageOf(p), rank: p.players[0]?.rank ?? p.nextRank, gamesLeft: p.games.length };
     }),
-    logs: logs.results, uploads: uploads.results
+    logs: logs.results, uploads: uploads.results, ngPlayers: ng.results, ngCount: ngCount.results[0].count
   };
 }

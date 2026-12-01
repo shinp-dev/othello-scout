@@ -65,6 +65,16 @@ async function refresh() {
     const tr = document.createElement("tr"); const td = tr.insertCell(); td.colSpan = 6; td.textContent = "実行履歴はまだありません。"; rows.push(tr);
   }
   el("logs").replaceChildren(...rows);
+  el("ngCount").textContent = data.ngCount.toLocaleString("ja-JP") + " 人を除外中" + (data.ngCount > 100 ? "（最新100人を表示）" : "");
+  const ngRows = data.ngPlayers.map(r => {
+    const tr = document.createElement("tr");
+    for (const value of [r.player,when(r.created_at),r.mode + "分・" + phase[r.stage],r.reason]) tr.insertCell().textContent = value;
+    const button = document.createElement("button");button.textContent = "解除";
+    button.onclick = () => action(async () => { await releaseNg(r.player); });
+    tr.insertCell().append(button);return tr;
+  });
+  if (!ngRows.length) { const tr = document.createElement("tr");const td = tr.insertCell();td.colSpan=5;td.textContent="除外中のユーザーはありません。";ngRows.push(tr); }
+  el("ngRows").replaceChildren(...ngRows);
   const d=await (await request("/api/distribution/status")).json();
   el("valid").textContent=d.validCount.toLocaleString();
   el("unprocessed").textContent=Math.max(0,data.total-d.rawThrough).toLocaleString();
@@ -81,6 +91,13 @@ async function refresh() {
     const button=document.createElement("button");button.textContent="保存";button.onclick=()=>action(()=>downloadProcessed(u));li.append(button);return li;
   }));
 }
+async function releaseNg(player) {
+  if (!confirm(player + " のNG登録を解除しますか？")) return;
+  await send("/api/collector/ng","DELETE",{player});
+  message("NG登録を解除しました。次のランキング取得から再び収集対象になります。");
+  await refresh();
+}
+el("ngRemove").onsubmit = e => { e.preventDefault();action(async () => {await releaseNg(el("ngPlayer").value.trim());el("ngPlayer").value="";}); };
 el("refresh").onclick = () => action(refresh);
 el("toggle").onclick = () => action(async () => {
   const enabled = !(data.enabled || data.roundActive);
