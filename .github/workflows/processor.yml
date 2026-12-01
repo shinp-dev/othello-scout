@@ -84,4 +84,4 @@ jobs:
           gh release create "$GITHUB_REF_NAME" dist/OthelloScoutProcessor.exe \
             --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Othello Scout Processor ${GITHUB_REF_NAME#processor-v}" \
-            --notes "Windows x64 向けの単体EXE。管理サイトの生棋譜NDJSONを入力し、同一対局IDの重複除去、初手F5への方向統一、合法手とパスの検証、32 MiB単位の整理済みNDJSON出力を行います。使用方法は processor/README.md を参照してください。"
+            --notes "Windows x64 向け単体EXE。管理サイトのパスワードを入力して、新着生棋譜の合法性検証・F5正規化・対局ID重複除去・情報補完・差分NDJSON登録を実行します。PCに履歴や認証情報を保存しません。使用方法は processor/README.md を参照してください。"

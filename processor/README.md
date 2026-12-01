@@ -56,3 +56,7 @@ dotnet publish processor/src/Scout.Processor.Windows/Scout.Processor.Windows.csp
 バッチ処理でも `OthelloScoutProcessor.exe --convert <既存出力先フォルダー> <入力ファイル> [追加入力ファイル...]` を利用できる。終了コードは0=棋譜出力あり、1=変換失敗、2=引数不足、3=変換完了だが棋譜出力なし。GUI版のためコンソール表示に依存せず、結果フォルダーの `report.json` を参照する。
 
 WindowsのGitHub Actionsが回帰テストと単体EXEの生成を行う。`processor-vX.Y.Z` タグで実行される場合は同じビルド結果をGitHub Releaseへ公開する。
+
+## v2 サーバー差分同期
+
+最新版は [差分同期ガイド](DIFFERENTIAL.md) を参照してください。以下の旧ローカル変換は比較・検証用です。

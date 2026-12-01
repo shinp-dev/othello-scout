@@ -263,12 +263,47 @@ internal static class Tests
         });
     }
 
+    private static void DeltaBenchmark(int count)
+    {
+        var path=ReferenceGame(4).Moves;
+        var timer=Stopwatch.StartNew();long bytes=0,peak=0,records=0;
+        for(int from=0;from<count;from+=5000)
+        {
+            var batch=new Dictionary<GameKey,Game>();
+            for(int n=from;n<Math.Min(from+5000,count);n++)
+            {
+                using var doc=JsonDocument.Parse(Raw("game"+n,path,status:null));
+                var g=GameReader.Read(doc.RootElement);batch.Add(g.Key,g);
+            }
+            var delta=DeltaCodec.Split(batch.Values.Select(g=>DeltaCodec.Create(g.Key,g,null)));
+            records+=batch.Count;bytes+=delta.Size;
+            peak=Math.Max(peak,Process.GetCurrentProcess().WorkingSet64);
+        }
+        Check(records==count,"Delta benchmark lost distinct identities");
+        Console.WriteLine($"DELTA BENCHMARK {count:N0} games; {timer.Elapsed.TotalSeconds:F2}s; {bytes/1048576.0:F1} MiB NDJSON; peak sampled working set {peak/1048576.0:F1} MiB");
+    }
+    private static void DeltaTest()
+    {
+        using var doc=JsonDocument.Parse(Raw("id",[37],br:null));
+        var g=GameReader.Read(doc.RootElement);
+        var a=DeltaCodec.Create(g.Key,g,null);
+        var b=DeltaCodec.Create(g.Key,g with { Br=2345 },a.Hash);
+        Check(a.Hash!=b.Hash && a.Hash==DeltaCodec.Sha(a.Record!) && b.PreviousHash==a.Hash,"Correction hash");
+        Check(DeltaCodec.Create(g.Key,null,b.Hash).Record is null,"Conflict tombstone");
+        var different=g with { Id="other" };
+        var parts=DeltaCodec.Split([a,DeltaCodec.Create(different.Key,different,null)]);
+        Check(parts.Parts.Count==1 && parts.Hash==DeltaCodec.Sha(new string('0',64)+":"+DeltaCodec.Sha(parts.Parts[0])),"File chain");
+        Check(parts.Hash==DeltaCodec.Split([a,DeltaCodec.Create(different.Key,different,null)]).Hash,"Stateless deterministic output");
+    }
+
     private static int Main(string[] args)
     {
+        if(args.Contains("--delta-benchmark")){DeltaBenchmark(100000);DeltaBenchmark(1000000);return 0;}
         if (args.Contains("--benchmark")) { Benchmark(); return 0; }
         Test("bitboard vs reference / four symmetries / passes", BoardTest);
         Test("multi-file identity deduplication / conflict / split / cumulative snapshot", ConversionTest);
         Test("malformed records / terminal legality / cancellation", InvalidTest);
+        Test("delta hashes / identity / deterministic restart", DeltaTest);
         Console.WriteLine($"{passed} test groups passed");
         return 0;
     }
