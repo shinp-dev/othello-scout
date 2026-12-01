@@ -42,9 +42,11 @@ async function refresh() {
     (c.gamesLeft ? " 残り" + c.gamesLeft + "局" : "")).join("　／　") : "初回はランキングから取得します。";
   if (!editing) {
     el("from").value = data.rankFrom; el("to").value = data.rankTo; el("interval").value = data.interval;
+    el("batchSize").value = data.batchSize;
     el("one").checked = data.modes.includes(1); el("five").checked = data.modes.includes(5);
   }
-  el("last").textContent = "最終実行 " + when(data.lastAt) + "　・　本日の実行 " + data.stepsUtc + " / 1,440 回（UTC）";
+  el("last").textContent = "最終実行 " + when(data.lastAt) + "　・　本日の実行 " + data.stepsUtc + " / 1,440 回（UTC）" +
+    "　・　実行あたり最大 " + data.effectiveBatchSize + " 工程";
   const rows = data.logs.map(r => {
     const tr = document.createElement("tr");
     for (const value of [when(r.at), r.trigger_kind === "manual" ? "手動" : "自動", r.mode + "分", phase[r.stage], outcomes[r.outcome], r.detail]) {
@@ -76,7 +78,8 @@ el("toggle").onclick = () => action(async () => {
 el("run").onclick = () => action(async () => {
   const r = await send("/api/collector/run", "POST");
   const responses = { waiting: "実行間隔・上限・再試行待ち、または別の実行中です。", superseded: "設定変更を反映しました。", error: "取得失敗。再試行は " + when(r.retryAt) + " 以降です。" };
-  message(responses[r.outcome] ?? (phase[r.stage] + "　" + r.detail), r.outcome === "error");
+  message(r.outcome === "error" ? (r.saved ? r.saved + " 局保存。 " : "") + responses.error :
+    responses[r.outcome] ?? (r.processed > 1 ? r.detail : phase[r.stage] + "　" + r.detail), r.outcome === "error");
   await refresh();
 });
 el("settings").oninput = () => { editing = true; };
@@ -84,7 +87,7 @@ el("settings").onsubmit = e => {
   e.preventDefault();
   action(async () => {
     const modes = [1, 5].filter(m => el(m === 1 ? "one" : "five").checked);
-    await send("/api/settings", "PUT", { rankFrom: Number(el("from").value), rankTo: Number(el("to").value), modes, interval: Number(el("interval").value) });
+    await send("/api/settings", "PUT", { rankFrom: Number(el("from").value), rankTo: Number(el("to").value"), modes, interval: Number(el("interval").value), batchSize: Number(el("batchSize").value) });
     editing = false; message("収集設定を保存しました。"); await refresh();
   });
 };

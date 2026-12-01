@@ -9,6 +9,7 @@ import { digest } from "../src/transfer.mjs";
 import { HttpError } from "../src/io.mjs";
 
 const migration = await readFile(new URL("../migrations/0001_raw_collector.sql", import.meta.url), "utf8");
+const batchMigration = await readFile(new URL("../migrations/0002_collector_batch.sql", import.meta.url), "utf8");
 const assets = { html: "admin page", css: "css", js: "script" };
 const token = "a".repeat(42);
 const verifier = createHmac("sha256", token).update("othello-scout/admin/v1").digest("hex");
@@ -16,7 +17,7 @@ let platform, db, time, adapter, registry;
 const clock = () => time;
 const raw = '{ "id":"g", "gtype":"reversi", "finished":true, "position":{"moves":[{"m":"f5","t":40}]} }';
 const cfg = { rankFrom: 2, rankTo: 2, modes: [5], interval: 5 };
-const run = (kind = "manual") => tick(db, "quest", kind, registry, clock);
+const run = (kind = "manual") => tick(db, "quest", kind, registry, clock, async () => {});
 function api(path, { method = "GET", body, headers = {}, secret = verifier } = {}) {
   return handle(new Request("https://scout.test" + path, {
     method, body, headers: { Authorization: "Bearer " + token, "X-Scout-Request": "admin", ...headers }
@@ -25,7 +26,8 @@ function api(path, { method = "GET", body, headers = {}, secret = verifier } = {
 beforeEach(async () => {
   platform = await getPlatformProxy({ configPath: "wrangler.jsonc", persist: false, remoteBindings: false, envFiles: [] });
   db = platform.env.DB;
-  await db.batch(migration.split(";").map(q => q.trim()).filter(Boolean).map(q => db.prepare(q)));
+  await db.batch((migration + batchMigration).split(";").map(q => q.trim()).filter(Boolean).map(q => db.prepare(q)));
+  await db.prepare("UPDATE collector_settings SET batch_size=1").run();
   time = Date.parse("2026-12-01T01:00:00Z");
   adapter = { pageSize: 20, ranking: async () => ({ total: 2, players: [{ id: "one", rank: 1 }, { id: "two", rank: 2 }] }),
     history: async (_mode, id) => { assert.equal(id, "two"); return ["g", "g"]; }, game: async () => raw };
@@ -67,7 +69,7 @@ test("concurrent manual/cron, stale completion after a settings change and lease
   const slow = run("cron"); await started;
   assert.equal((await run()).outcome, "waiting");
   await settings(db, "quest", cfg);
-  time += 61000;
+  time += 121000;
   adapter.ranking = async () => ({ total: 2, players: [{ id: "two", rank: 2 }] });
   assert.equal((await run()).outcome, "ok");
   release(); assert.equal((await slow).outcome, "superseded");
@@ -75,14 +77,15 @@ test("concurrent manual/cron, stale completion after a settings change and lease
   assert.equal(s.cursors[0].rank, 2); assert.equal(s.logs.length, 1);
 });
 
-test("both clocks alternate, administrative interval edits preserve cursors; new ranges reset them", async () => {
+test("both clocks alternate; interval and rank changes preserve in-range cursors", async () => {
   await run(); time += 10000; await run();
   const before = await status(db, "quest", time);
   assert.deepEqual(before.cursors.map(c => [c.mode, c.stage]), [[1, "history"], [5, "history"]]);
   await settings(db, "quest", { rankFrom: 1, rankTo: 500, modes: [1], interval: 15 });
   assert.deepEqual((await status(db, "quest", time)).cursors, before.cursors);
   await settings(db, "quest", cfg);
-  assert.equal((await status(db, "quest", time)).cursors.length, 0);
+  const narrowed = (await status(db, "quest", time)).cursors;
+  assert.deepEqual(narrowed.map(c => [c.mode,c.stage,c.rank]), [[1,"history",2],[5,"history",2]]);
 });
 
 test("429 and Retry-After persist across manual/start/stop/settings, and quota gates manual runs", async () => {
@@ -106,7 +109,61 @@ test("unavailable games advance; a failed D1 append rolls back cursor, count and
   await assert.rejects(run());
   const s = await status(db, "quest", time);
   assert.equal(s.total, 0); assert.equal(s.cursors[0].gamesLeft, 1); assert.equal(s.logs.length, 3);
-  time += 61000; adapter.game = async () => raw; assert.equal((await run()).saved, 1);
+  time += 121000; adapter.game = async () => raw; assert.equal((await run()).saved, 1);
+});
+
+test("20-step round commits multiple raw rows, rotates both modes and aligns the next cron minute", async () => {
+  await settings(db, "quest", { rankFrom: 1, rankTo: 2, modes: [1,5], interval: 1, batchSize: 20 });
+  adapter.history = async () => Array.from({ length: 30 }, () => "g");
+  time += 7000;
+  await setEnabled(db, "quest", true);
+  const result = await run("cron");
+  assert.equal(result.processed, 20);
+  assert.equal(result.saved, 16);
+  const s = await status(db, "quest", time);
+  assert.equal(s.total, 16);
+  assert.deepEqual(s.cursors.map(c => c.gamesLeft), [22,22]);
+  assert.equal(s.nextAt, Math.floor(time / 60000) * 60000 + 60000);
+  assert.equal(s.effectiveBatchSize, 20);
+  const rawRows = await db.prepare("SELECT raw_json FROM raw_games").all();
+  assert.equal(rawRows.results.length, 16);
+  assert.ok(rawRows.results.every(r => r.raw_json === raw));
+  time = s.nextAt + 7000;
+  assert.equal((await run("cron")).saved, 20);
+});
+
+test("partial round commits before upstream throttling; expired leases reduce the effective maximum", async () => {
+  await settings(db, "quest", { ...cfg, batchSize: 20 });
+  let calls = 0;
+  adapter.game = async () => {
+    if (++calls === 2) throw new HttpError(429, "Quest HTTP 429");
+    return raw;
+  };
+  const result = await run();
+  assert.equal(result.outcome, "error");
+  assert.equal(result.saved, 1);
+  assert.equal(result.processed, 3);
+  const s = await status(db, "quest", time);
+  assert.equal(s.total, 1);
+  assert.equal(s.cursors[0].gamesLeft, 1);
+  assert.ok(s.retryAt >= time + 86400000);
+  time = s.retryAt;
+  await db.prepare("UPDATE collector_state SET lease='interrupted',lease_until=?,batch_ceiling=20").bind(time-1).run();
+  adapter.history = async () => Array.from({ length:30 }, () => "g");
+  adapter.game = async () => raw;
+  const retry = await run();
+  assert.ok(retry.processed <= 10);
+  assert.equal((await status(db, "quest", time)).effectiveBatchSize, 10);
+});
+
+test("narrowing ranking range keeps pending games for an included player", async () => {
+  await settings(db, "quest", { ...cfg, rankFrom:1,rankTo:2 });
+  adapter.history = async () => ["g","h"];
+  await run(); time += 10000; await run();
+  await settings(db, "quest", { ...cfg, rankFrom:1,rankTo:1 });
+  const s = await status(db, "quest", time);
+  assert.deepEqual(s.cursors.map(c => [c.rank,c.stage,c.gamesLeft]), [[1,"game",2]]);
+  time += 10000; assert.equal((await run()).saved,1);
 });
 
 test("auth covers HTML, assets, download and controls; configuration errors fail closed", async () => {

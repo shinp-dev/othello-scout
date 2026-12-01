@@ -1,0 +1,3 @@
+ALTER TABLE collector_settings ADD COLUMN batch_size INTEGER NOT NULL DEFAULT 20 CHECK (batch_size BETWEEN 1 AND 20);
+ALTER TABLE collector_state ADD COLUMN batch_ceiling INTEGER NOT NULL DEFAULT 20 CHECK (batch_ceiling BETWEEN 1 AND 20);
+ALTER TABLE collector_state ADD COLUMN batch_streak INTEGER NOT NULL DEFAULT 0;
