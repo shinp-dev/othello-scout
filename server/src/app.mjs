@@ -30,6 +30,10 @@ async function authorized(req, verifier) {
 
 async function route(req, env, assets, registry) {
   const url = new URL(req.url);
+  if (url.protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
+    url.protocol = "https:";
+    return new Response(null, { status: 308, headers: { Location: url.href } });
+  }
   const path = url.pathname;
   if (req.method === "GET" && path === "/health") return json({ ok: true });
   if (typeof env.ADMIN_VERIFIER !== "string" || !/^[a-f0-9]{64}$/.test(env.ADMIN_VERIFIER)) throw new HttpError(503, "管理者認証の設定が必要です");
@@ -81,5 +85,8 @@ export async function handle(req, env, assets, registry = sources) {
     }
   }
   for (const [name, value] of Object.entries(security)) res.headers.set(name, value);
+  if (new URL(req.url).protocol === "https:") {
+    res.headers.set("Strict-Transport-Security", "max-age=31536000");
+  }
   return res;
 }
