@@ -1,6 +1,7 @@
 import { HttpError, parseJson, readText, param, utf8 } from "./io.mjs";
 import { setEnabled, settings, status } from "./collector.mjs";
 import { launchRound } from "./rounds.mjs";
+import { distributionRoute } from "./distribution.mjs";
 import { beginUpload, exportRaw, limits, publish, putPart, readPublishedPart } from "./transfer.mjs";
 
 const json = (body, status = 200, headers) => Response.json(body, { status, headers });
@@ -36,6 +37,10 @@ async function route(req, env, assets) {
   }
   const path = url.pathname;
   if (req.method === "GET" && path === "/health") return json({ ok: true });
+  if (env.DIST && req.method === "GET" && path.startsWith("/api/distribution/")) {
+    const publicResult = await distributionRoute(req, env, url, true);
+    if (publicResult) return publicResult;
+  }
   if (typeof env.ADMIN_VERIFIER !== "string" || !/^[a-f0-9]{64}$/.test(env.ADMIN_VERIFIER)) throw new HttpError(503, "管理者認証の設定が必要です");
   if (!await authorized(req, env.ADMIN_VERIFIER)) {
     return json({ error: "管理者認証が必要です" }, 401, { "WWW-Authenticate": 'Basic realm="Othello Scout", charset="UTF-8"' });
@@ -53,6 +58,10 @@ async function route(req, env, assets) {
       throw new HttpError(403, "操作元を確認してください");
     }
   }
+  if (env.DIST && path.startsWith("/api/distribution/")) {
+    const result = await distributionRoute(req, env, url);
+    if (result) return result;
+  }
   if (req.method === "POST" && path === "/api/collector/start") { await setEnabled(env.DB, "quest", true); return json({ enabled: true }); }
   if (req.method === "POST" && path === "/api/collector/stop") { await setEnabled(env.DB, "quest", false); return json({ enabled: false }); }
   if (req.method === "POST" && path === "/api/collector/run") return json(await launchRound(env.DB, "quest", "manual", env.COLLECT_QUEUE));
@@ -60,6 +69,7 @@ async function route(req, env, assets) {
     await settings(env.DB, "quest", parseJson(await readText(req, 2048)));
     return json({ ok: true });
   }
+  if (env.DIST && path.startsWith("/api/uploads")) throw new HttpError(410, "旧アップロード方式は終了しました。最新版の整理ツールを使用してください");
   if (req.method === "POST" && path === "/api/uploads") return json(await beginUpload(env.DB, parseJson(await readText(req, 2048))));
   const match = /^\/api\/uploads\/([a-f0-9]{64})\/(part|publish)$/.exec(path);
   if (match) {

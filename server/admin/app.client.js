@@ -65,14 +65,20 @@ async function refresh() {
     const tr = document.createElement("tr"); const td = tr.insertCell(); td.colSpan = 6; td.textContent = "実行履歴はまだありません。"; rows.push(tr);
   }
   el("logs").replaceChildren(...rows);
-  el("uploads").replaceChildren(...data.uploads.map(u => {
-    const li = document.createElement("li");
-    li.textContent = u.name + "　" + u.records + "局・" + (u.published_at ? "確定済み" : "受信中 " + u.received + "/" + u.size + " B");
-    if (u.published_at) {
-      const button = document.createElement("button"); button.textContent = "保存";
-      button.onclick = () => action(() => downloadProcessed(u)); li.append(button);
-    }
-    return li;
+  const d=await (await request("/api/distribution/status")).json();
+  el("valid").textContent=d.validCount.toLocaleString();
+  el("unprocessed").textContent=Math.max(0,data.total-d.rawThrough).toLocaleString();
+  el("distSize").textContent=d.files.length+"件 / "+(d.bytes/1048576).toFixed(2)+" MiB";
+  el("distDates").textContent="最終整理 "+when(d.organizedAt)+" ／ 最終配布 "+when(d.updatedAt)+" ／ データセット "+d.dataset;
+  el("distActive").textContent=d.active?"受信中 "+d.active.received+" / "+d.active.size+" B（同じ整理範囲を再実行すると再開します）":"";
+  if(d.active){
+    const abort=document.createElement("button");abort.textContent="未確定ファイルを破棄";
+    abort.onclick=()=>{if(confirm("他のPCが実行していないことを確認しましたか？ 未確定ファイルだけを配布対象外にします。"))action(async()=>{await send("/api/distribution/uploads/"+d.active.id+"/abandon","POST");await refresh();});};
+    el("distActive").append(" ",abort);
+  }
+  el("uploads").replaceChildren(...d.files.map(u=>{
+    const li=document.createElement("li");li.textContent=u.name+"　"+u.records+"件・"+u.size.toLocaleString()+" B　"+when(u.published_at);
+    const button=document.createElement("button");button.textContent="保存";button.onclick=()=>action(()=>downloadProcessed(u));li.append(button);return li;
   }));
 }
 el("refresh").onclick = () => action(refresh);
@@ -126,52 +132,11 @@ async function hash(bytes) {
   const result = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
   return Array.from(result, n => n.toString(16).padStart(2, "0")).join("");
 }
-async function fileParts(file, limits) {
-  if (!file || file.size < 1 || file.size > limits.file) throw Error("1バイトから32 MiBのNDJSONファイルを選んでください。");
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  let start = 0, chain = "0".repeat(64);
-  const parts = [];
-  while (start < bytes.length) {
-    const bound = Math.min(bytes.length, start + limits.part);
-    let end = start, lines = 0;
-    for (let i = start; i < bound; i++) {
-      if (bytes[i] === 10) { end = i + 1; if (++lines === limits.lines) break; }
-    }
-    if (bound === bytes.length && lines < limits.lines) end = bound;
-    if (end === start) throw Error("64 KiBを超える行があります。");
-    const checksum = await hash(bytes.subarray(start, end));
-    chain = await hash(encoder.encode(chain + ":" + checksum));
-    parts.push({ start, end, checksum }); start = end;
-  }
-  return { id: chain, parts };
-}
-el("upload").onsubmit = e => {
-  e.preventDefault();
-  action(async () => {
-    const file = el("file").files[0];
-    el("uploadInfo").textContent = "ファイルを確認しています…";
-    try {
-      const { id, parts } = await fileParts(file, data.limits);
-      const upload = await send("/api/uploads", "POST", { id, name: file.name, size: file.size });
-      const base = "/api/uploads/" + id;
-      for (const p of parts) {
-        if (p.end <= upload.received) continue;
-        el("uploadInfo").textContent = p.start.toLocaleString() + " / " + file.size.toLocaleString() + " B 受信済み";
-        await request(base + "/part?offset=" + p.start, "PUT", file.slice(p.start, p.end), {
-          "Content-Type": "application/x-ndjson", "X-Part-SHA256": p.checksum
-        });
-      }
-      const done = await send(base + "/publish", "POST");
-      el("uploadInfo").textContent = done.records + " 局を登録しました。";
-    } catch (err) { el("uploadInfo").textContent = "登録を中断しました。"; throw err; }
-    finally { await refresh(); }
-  });
-};
 async function downloadProcessed(upload) {
   let offset = 0;
   const blobs = [];
   while (offset < upload.size) {
-    const res = await request("/api/uploads/" + upload.id + "/part?offset=" + offset);
+    const res = await request("/api/distribution/files/" + upload.id + "/part?offset=" + offset);
     const blob = await res.blob();
     const next = Number(res.headers.get("X-Next-Offset"));
     if (next !== offset + blob.size || next <= offset || next > upload.size ||

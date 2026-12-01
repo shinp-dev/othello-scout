@@ -29,6 +29,7 @@ public final class MainActivity extends Activity {
     private boolean backPending;
     private AlertDialog exitDialog;
     private ScoutEdaxBridge edax;
+    private DistributionStore distribution;
     private OnBackInvokedCallback backCallback;
 
     @Override public void onCreate(Bundle state) {
@@ -73,6 +74,7 @@ public final class MainActivity extends Activity {
         s.setJavaScriptCanOpenWindowsAutomatically(false);
         s.setSupportMultipleWindows(false);
         edax = new ScoutEdaxBridge(this, web);
+        distribution = DistributionStore.get(getApplicationContext());
         web.addJavascriptInterface(new ExportBridge(), "ScoutAndroid");
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
@@ -175,7 +177,18 @@ public final class MainActivity extends Activity {
         return new WebResourceResponse("application/json", "UTF-8", code, "Request failed", Collections.singletonMap("Cache-Control", "no-store"), new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8)));
     }
 
+    private void distributionEvent(String message, boolean done) {
+        runOnUiThread(() -> {
+            if (web != null && !isDestroyed()) web.evaluateJavascript("window.scoutDistributionEvent("+org.json.JSONObject.quote(message)+","+done+")",null);
+        });
+    }
     public final class ExportBridge {
+        @JavascriptInterface public boolean syncDistribution() { return distribution.start(m -> distributionEvent(m,false), () -> distributionEvent("",true)); }
+        @JavascriptInterface public String distributionInfo() { try { return distribution.info().toString(); } catch(Exception e) { return "{}"; } }
+        @JavascriptInterface public String distributionPool(int mode,String prefix,String band) { try { return distribution.pool(mode,prefix,band); } catch(Exception e) { return "{}"; } }
+        @JavascriptInterface public String distributionAccountPool(int mode,String id,String color,String band,int days,String prefix) { try { return distribution.accountPool(mode,id.toLowerCase(java.util.Locale.ROOT),color,band,days,prefix); } catch(Exception e) { return "{}"; } }
+        @JavascriptInterface public String distributionAccount(int mode,String id,int limit) { try { return distribution.account(mode,id.toLowerCase(java.util.Locale.ROOT),limit).toString(); } catch(Exception e) { return "[]"; } }
+        @JavascriptInterface public String distributionPlayers(int mode,String sort,String search,int limit) { try { return distribution.players(mode,sort,search,limit).toString(); } catch(Exception e) { return "{}"; } }
         @JavascriptInterface public String engineIdentity() { return edax == null ? "" : edax.identity(); }
         @JavascriptInterface public void analyze(int token, String board, int side, int level, int time, int threads, String book) {
             if (edax != null) edax.analyze(token, board, side, level, time, threads, book);

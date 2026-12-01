@@ -30,10 +30,7 @@
           <button type="submit" disabled>次の分割を保存</button></form><p id="exportInfo"></p>
       </section>
     </div>
-    <section><h2>整理済みデータ</h2><p>PCで整理した棋譜を1行1局のNDJSONで登録します。同じファイルを選ぶと中断した位置から再開します。</p>
-      <form id="upload"><label for="file" class="field">棋譜ファイル（最大32 MiB）</label><div class="inline wrap"><input id="file" type="file" accept=".ndjson,.jsonl,application/x-ndjson" required><button type="submit" disabled>アップロード</button></div></form>
-      <p id="uploadInfo" role="status"></p><ul id="uploads"></ul>
-    </section>
+    <section><h2>整理済み配布データ</h2><p>Windows整理ツールのサーバー同期で、新着分だけを不変のNDJSONとして登録します。</p><div class="metrics"><div><span>有効対局</span><strong id="valid">—</strong></div><div><span>未整理の生棋譜</span><strong id="unprocessed">—</strong></div><div><span>配布ファイル・容量</span><strong id="distSize">—</strong></div></div><p id="distDates"></p><p id="distActive"></p><ul id="uploads"></ul></section>
     <section><h2>収集ログ</h2><p id="last"></p><div class="scroll"><table><thead><tr><th>日時（日本時間）</th><th>実行</th><th>持ち時間</th><th>処理</th><th>結果</th><th>詳細</th></tr></thead><tbody id="logs"></tbody></table></div></section>
   </main>
 </body></html>

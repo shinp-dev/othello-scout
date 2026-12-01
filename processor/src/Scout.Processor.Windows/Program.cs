@@ -23,8 +23,20 @@ internal static class Program
             }
         }
 
+        if (args.Length > 0 && args[0] == "--sync")
+        {
+            if (args.Length != 2 || string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("SCOUT_ADMIN_PASSWORD"))) return 2;
+            try
+            {
+                using var sync = new ScoutSync(Environment.GetEnvironmentVariable("SCOUT_ADMIN_PASSWORD")!, CancellationToken.None);
+                var result = sync.Run().GetAwaiter().GetResult();
+                File.WriteAllText(args[1], System.Text.Json.JsonSerializer.Serialize(result, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+                return 0;
+            }
+            catch (Exception e) { File.WriteAllText(args[1], "ERROR: " + e.Message); return 1; }
+        }
         ApplicationConfiguration.Initialize();
-        Application.Run(new MainForm(args));
+        Application.Run(args.Length > 0 ? new MainForm(args) : new SyncForm());
         return 0;
     }
 }

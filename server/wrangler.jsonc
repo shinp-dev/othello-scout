@@ -13,6 +13,11 @@
     "database_name": "othello-scout-raw",
     "database_id": "6f403983-06a9-4abe-8cae-0bfb79d71b26",
     "migrations_dir": "migrations"
+  }, {
+    "binding": "DIST",
+    "database_name": "othello-scout-distribution",
+    "database_id": "8b3e5c46-5e8d-4307-ba8c-669ce8f782e2",
+    "migrations_dir": "distribution-migrations"
   }],
   "queues": {
     "producers": [{ "binding": "COLLECT_QUEUE", "queue": "othello-scout-collection" }],
