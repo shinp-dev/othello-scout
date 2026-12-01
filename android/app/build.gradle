@@ -1,4 +1,48 @@
 plugins { id 'com.android.application' }
+
+def skipEdax = providers.gradleProperty('scoutWithoutEdax').isPresent()
+def overlayApk = rootProject.file(providers.gradleProperty('scoutEdaxApk').getOrElse('../../reversi-review-overlay/app/build/outputs/apk/debug/app-debug.apk'))
+def edaxOutput = layout.buildDirectory.dir('generated/scoutEdax')
+def prepareEdax = tasks.register('prepareScoutEdax') {
+    inputs.property('withoutEdax', skipEdax)
+    if (!skipEdax) inputs.file(overlayApk)
+    outputs.dir(edaxOutput)
+    doLast {
+        def dir = edaxOutput.get().asFile
+        delete(dir)
+        if (skipEdax) return
+        if (!overlayApk.isFile()) throw new GradleException('Build reversi-review-overlay first, or supply -PscoutEdaxApk=PATH')
+        def digest = java.security.MessageDigest.getInstance('SHA-256')
+        overlayApk.withInputStream { stream ->
+            byte[] buffer = new byte[65536]
+            int n
+            while ((n = stream.read(buffer)) != -1) digest.update(buffer, 0, n)
+        }
+        def identity = digest.digest().encodeHex().toString()
+        def z = new java.util.zip.ZipFile(overlayApk)
+        try {
+            def copyEntry = { String name, File dest ->
+                def entry = z.getEntry(name)
+                if (entry == null || entry.isDirectory()) throw new GradleException('Missing Edax entry: ' + name)
+                dest.parentFile.mkdirs()
+                z.getInputStream(entry).withCloseable { input -> dest.withOutputStream { out -> out << input } }
+            }
+            ['eval.dat','depth40.book','tiger.book'].each { name ->
+                copyEntry('assets/edax/' + name, new File(dir,'assets/edax/' + name))
+            }
+            def abis = ['arm64-v8a','x86_64'].findAll { abi -> z.getEntry('lib/' + abi + '/libedax_jni.so') != null }
+            if (!abis.contains('arm64-v8a')) throw new GradleException('Overlay APK lacks arm64 Edax library')
+            abis.each { abi ->
+                ['libedax_jni.so','libc++_shared.so'].each { lib ->
+                    if (lib == 'libedax_jni.so' || z.getEntry('lib/' + abi + '/' + lib) != null) {
+                        copyEntry('lib/' + abi + '/' + lib, new File(dir,'jni/' + abi + '/' + lib))
+                    }
+                }
+            }
+            new File(dir,'assets/edax/identity.txt').text = identity
+        } finally { z.close() }
+    }
+}
 android {
     namespace 'com.shinpstudio.othelloscout'
     compileSdk 35
@@ -14,10 +58,12 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
     sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/scoutAssets'))
+    sourceSets.main.assets.srcDir(edaxOutput.map { it.dir('assets') })
+    sourceSets.main.jniLibs.srcDir(edaxOutput.map { it.dir('jni') })
 }
 def syncScout = tasks.register('syncScoutAssets', Copy) {
     from(rootProject.file('../index.html'))
     into(layout.buildDirectory.dir('generated/scoutAssets'))
     doFirst { if (!rootProject.file('../index.html').isFile()) throw new GradleException('Missing web index.html') }
 }
-tasks.named('preBuild').configure { dependsOn(syncScout) }
+tasks.named('preBuild').configure { dependsOn(syncScout, prepareEdax) }

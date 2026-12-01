@@ -25,6 +25,7 @@ public final class MainActivity extends Activity {
     private byte[] pendingExport;
     private boolean backPending;
     private AlertDialog exitDialog;
+    private ScoutEdaxBridge edax;
     private OnBackInvokedCallback backCallback;
 
     @Override public void onCreate(Bundle state) {
@@ -49,6 +50,7 @@ public final class MainActivity extends Activity {
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         s.setJavaScriptCanOpenWindowsAutomatically(false);
         s.setSupportMultipleWindows(false);
+        edax = new ScoutEdaxBridge(this, web);
         web.addJavascriptInterface(new ExportBridge(), "ScoutAndroid");
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
@@ -152,6 +154,10 @@ public final class MainActivity extends Activity {
     }
 
     public final class ExportBridge {
+        @JavascriptInterface public String engineIdentity() { return edax == null ? "" : edax.identity(); }
+        @JavascriptInterface public void analyze(int token, String board, int side, int level, int time, int threads, String book) {
+            if (edax != null) edax.analyze(token, board, side, level, time, threads, book);
+        }
         @JavascriptInterface public void save(String text, String name) {
             if (text == null || text.length() > LIMIT) { runOnUiThread(() -> toast("出力が大きすぎます")); return; }
             String mime;
@@ -195,6 +201,7 @@ public final class MainActivity extends Activity {
     @Override protected void onDestroy() {
         if (Build.VERSION.SDK_INT >= 33 && backCallback != null) getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback);
         if (exitDialog != null) exitDialog.dismiss();
+        if (edax != null) edax.close();
         if (picker != null) { picker.onReceiveValue(null); picker = null; }
         if (web != null) { web.removeJavascriptInterface("ScoutAndroid"); web.destroy(); }
         super.onDestroy();

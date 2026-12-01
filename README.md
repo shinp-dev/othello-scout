@@ -1,6 +1,6 @@
 # Othello Scout
 
-個人用の軽量棋譜研究サイト。Edax・LLM・サーバーDB不要。
+個人用の軽量棋譜研究サイト。Web版は統計・棋譜再生、Android版はEdaxの局面解析にも対応。
 
 ## GitHub Pages
 Settings → Pages → Build and deployment → Deploy from a branch → main / (root) → Save。
@@ -42,7 +42,7 @@ gradle -p android :app:assembleDebug
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 ```
 Android Studioで `android/` を開いてビルドすることもできます。
-GitHub Actions の Android APK ワークフローから `othello-scout-debug` を取得できます。CIのデバッグ署名鍵は実行ごとに変わる場合があるため、継続利用には同じPCのデバッグ鍵でビルドするか、専用の署名鍵を設定してください。異なる署名のAPKは上書きできません。データ消失を避けるため、削除前に棋譜をJSON出力してください（メモは別途控える必要があります）。
+GitHub Actions の Android APK ワークフローは、別の非公開リポジトリのAPKを取得できないため `othello-scout-ui-only-debug`（Edaxなし）のみを生成します。CIのデバッグ署名鍵は実行ごとに変わる場合があるため、継続利用には同じPCのデバッグ鍵でビルドするか、専用の署名鍵を設定してください。異なる署名のAPKは上書きできません。データ消失を避けるため、削除前に棋譜をJSON出力してください（メモは別途控える必要があります）。
 
 公開APIへの実通信・実機操作は別途検証が必要です。
 
@@ -51,3 +51,8 @@ GitHub Actions の Android APK ワークフローから `othello-scout-debug` �
 - 棋譜取得前でも登録でき、ID・名前・X・共通メモから検索し、分析対象を選べます。
 - 5分・1分で共通の名簿です。既存のモード別研究メモは変更しません。
 - 名簿は端末内localStorageのみに保存し、自動特定・外部検索・同期・共有はしません。棋譜JSON/CSVやLLM用コピーにも含めません。アプリ削除やサイトデータ削除で消えるため注意してください。
+
+### Edax 局面解析
+Android版は Reversi Review Overlay のビルド済みAPKから Edax JNI・eval.dat・2種類の定石ブックをビルド時に取り込みます（実行時の追加ダウンロード不要）。既定の参照先はこのリポジトリと同じ親フォルダの `reversi-review-overlay/app/build/outputs/apk/debug/app-debug.apk`。別の場所なら `-PscoutEdaxApk=絶対パス` を指定してください。EdaxなしのUIビルドは明示的に `-PscoutWithoutEdax` を指定します。EdaxはGPLv3で、対応ソース・改変内容は https://github.com/shinp-dev/reversi-review-overlay の third_party/edax と analysis/edax にあります。配布時には対応ソースと評価データ・ブックのライセンスを確認してください。
+
+局面ごとに「この局面を解析」を押すと合法手のEdax評価を表示します。設定は両研究画面で共通。盤面の2ビットボード・手番・実効解析設定・APK SHA-256をキーに最大512局面を端末に保存し、同じキーの解析中リクエストも重複実行しません。レート帯・アカウント・棋譜の違いはキーに含めません。
