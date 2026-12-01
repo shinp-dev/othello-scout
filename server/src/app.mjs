@@ -1,7 +1,7 @@
 import { HttpError, parseJson, readText, param, utf8 } from "./io.mjs";
-import { setEnabled, settings, status, tick } from "./collector.mjs";
+import { setEnabled, settings, status } from "./collector.mjs";
+import { launchRound } from "./rounds.mjs";
 import { beginUpload, exportRaw, limits, publish, putPart, readPublishedPart } from "./transfer.mjs";
-import { sources } from "./quest.mjs";
 
 const json = (body, status = 200, headers) => Response.json(body, { status, headers });
 const security = {
@@ -28,7 +28,7 @@ async function authorized(req, verifier) {
   return crypto.subtle.verify("HMAC", key, expected, utf8.encode("othello-scout/admin/v1"));
 }
 
-async function route(req, env, assets, registry) {
+async function route(req, env, assets) {
   const url = new URL(req.url);
   if (url.protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
     url.protocol = "https:";
@@ -55,7 +55,7 @@ async function route(req, env, assets, registry) {
   }
   if (req.method === "POST" && path === "/api/collector/start") { await setEnabled(env.DB, "quest", true); return json({ enabled: true }); }
   if (req.method === "POST" && path === "/api/collector/stop") { await setEnabled(env.DB, "quest", false); return json({ enabled: false }); }
-  if (req.method === "POST" && path === "/api/collector/run") return json(await tick(env.DB, "quest", "manual", registry));
+  if (req.method === "POST" && path === "/api/collector/run") return json(await launchRound(env.DB, "quest", "manual", env.COLLECT_QUEUE));
   if (req.method === "PUT" && path === "/api/settings") {
     await settings(env.DB, "quest", parseJson(await readText(req, 2048)));
     return json({ ok: true });
@@ -74,9 +74,9 @@ async function route(req, env, assets, registry) {
   throw new HttpError(404, "該当する操作がありません");
 }
 
-export async function handle(req, env, assets, registry = sources) {
+export async function handle(req, env, assets) {
   let res;
-  try { res = await route(req, env, assets, registry); }
+  try { res = await route(req, env, assets); }
   catch (e) {
     if (e instanceof HttpError) res = json({ error: e.message }, e.status);
     else {

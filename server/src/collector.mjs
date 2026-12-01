@@ -16,6 +16,7 @@ export async function settings(db, source, input) {
   const to = integer(input.rankTo, from, 10000, "終了順位");
   const interval = integer(input.interval, 1, 1440, "実行間隔");
   const batchSize = input.batchSize === undefined ? null : integer(input.batchSize, 1, 20, "1回の処理数");
+  const roundSize = input.roundSize === undefined ? null : integer(input.roundSize, 1, 600, "1回の収集工程数");
   const modes = input.modes;
   if (!Array.isArray(modes) || !modes.length || modes.length > 2 ||
       modes.some(m => m !== 1 && m !== 5) || new Set(modes).size !== modes.length) {
@@ -32,19 +33,22 @@ export async function settings(db, source, input) {
         THEN json_extract(position,'$.games') ELSE '[]' END))
       WHERE source=? AND EXISTS (SELECT 1 FROM collector_settings WHERE source=? AND (rank_from<>? OR rank_to<>?))`,
       from, to, from, from, to, from, to, source, source, from, to),
-    sql(db, `UPDATE collector_state SET lease=NULL, next_at=0,
+    sql(db, `UPDATE collector_state SET lease=NULL, next_at=0,round_id=NULL,round_remaining=0,
+      round_total=0,round_saved=0,round_trigger=NULL,round_started_at=NULL,queue_after=0,
       batch_ceiling=CASE WHEN ?<>(SELECT batch_size FROM collector_settings WHERE source=?) THEN 20 ELSE batch_ceiling END,
       batch_streak=CASE WHEN ?<>(SELECT batch_size FROM collector_settings WHERE source=?) THEN 0 ELSE batch_streak END
       WHERE source=?`, batchSize, source, batchSize, source, source),
     sql(db, `UPDATE collector_settings SET rank_from=?, rank_to=?, one_min=?, five_min=?, interval_min=?,
-      batch_size=COALESCE(?,batch_size) WHERE source=?`, from, to, Number(modes.includes(1)), Number(modes.includes(5)), interval, batchSize, source)
+      batch_size=COALESCE(?,batch_size),round_size=COALESCE(?,round_size) WHERE source=?`, from, to, Number(modes.includes(1)), Number(modes.includes(5)), interval, batchSize, roundSize, source)
   ]);
 }
 
 export async function setEnabled(db, source, enabled) {
   await db.batch([
-    sql(db, `UPDATE collector_state SET lease=NULL, next_at=0 WHERE source=?
-      AND EXISTS (SELECT 1 FROM collector_settings WHERE source=? AND enabled<>?)`, source, source, Number(enabled)),
+    sql(db, `UPDATE collector_state SET lease=NULL,next_at=0,round_id=NULL,round_remaining=0,
+      round_total=0,round_saved=0,round_trigger=NULL,round_started_at=NULL,queue_after=0 WHERE source=?
+      AND (EXISTS (SELECT 1 FROM collector_settings WHERE source=? AND enabled<>?) OR (?=0 AND round_remaining>0))`,
+      source, source, Number(enabled), Number(enabled)),
     sql(db, "UPDATE collector_settings SET enabled=? WHERE source=? AND enabled<>?", Number(enabled), source, Number(enabled))
   ]);
 }
@@ -94,7 +98,7 @@ function logs(db, source, token, trigger, entries) {
     FROM json_each(?) WHERE ${guard}`, source, trigger, JSON.stringify(entries), source, token);
 }
 
-export async function tick(db, source, trigger = "cron", registry = sources, clock = Date.now, delay = wait) {
+export async function tick(db, source, trigger = "cron", registry = sources, clock = Date.now, delay = wait, roundId = null) {
   const now = clock();
   const utc = new Date(now).toISOString().slice(0, 10);
   const token = crypto.randomUUID();
@@ -104,9 +108,13 @@ export async function tick(db, source, trigger = "cron", registry = sources, clo
     quota_day=?, steps=CASE WHEN quota_day=? THEN steps+1 ELSE 1 END
     WHERE source=? AND lease_until<=? AND retry_at<=? AND manual_after<=?
     AND (quota_day IS NULL OR quota_day<>? OR steps<1440)
-    AND (?='manual' OR (next_at<=? AND EXISTS (SELECT 1 FROM collector_settings WHERE source=? AND enabled=1)))
-    RETURNING last_mode, failures,batch_ceiling,batch_streak`, token, now + 2 * minute, now + 10000, utc, utc, source,
-    now, now, now, utc, trigger, now, source).first();
+    AND ((? IS NULL AND round_remaining=0 AND (?='manual' OR (next_at<=? AND EXISTS
+      (SELECT 1 FROM collector_settings WHERE source=? AND enabled=1))))
+      OR (? IS NOT NULL AND round_id=? AND round_remaining>0 AND (round_trigger='manual' OR EXISTS
+      (SELECT 1 FROM collector_settings WHERE source=? AND enabled=1))))
+    RETURNING last_mode,failures,batch_ceiling,batch_streak,next_at,round_remaining,round_trigger`,
+    token, now + 2 * minute, now + 10000, utc, utc, source,
+    now, now, now, utc, roundId, trigger, now, source, roundId, roundId, source).first();
   if (!row) return { outcome: "waiting" };
 
   const [configuration, cursors] = await db.batch([
@@ -120,7 +128,8 @@ export async function tick(db, source, trigger = "cron", registry = sources, clo
   let lastMode = row.last_mode;
   let requests = 0;
   let failure = null;
-  for (let i = 0; i < Math.min(cfg.batch_size, row.batch_ceiling); i++) {
+  const maximum = Math.min(cfg.batch_size, row.batch_ceiling, roundId === null ? cfg.batch_size : row.round_remaining);
+  for (let i = 0; i < maximum; i++) {
     const mode = cfg.five_min && (!cfg.one_min || lastMode !== 5) ? 5 : 1;
     const position = positions.get(mode) ?? firstPosition(cfg.rank_from);
     const stage = stageOf(position);
@@ -168,26 +177,29 @@ export async function tick(db, source, trigger = "cron", registry = sources, clo
   for (const mode of touched) statements.push(sql(db, `INSERT INTO collector_cursors(source,mode,position) SELECT ?,?,? WHERE ${guard}
     ON CONFLICT(source,mode) DO UPDATE SET position=excluded.position`, source, mode, JSON.stringify(positions.get(mode)), source, token));
   if (failure) logEntries.push({ ...failure, outcome: "error" });
-  statements.push(logs(db, source, token, trigger, logEntries));
+  statements.push(logs(db, source, token, roundId === null ? trigger : row.round_trigger, logEntries));
   // Align to the triggering minute so a five-minute setting does not become six minutes.
-  const nextAt = (Math.floor(now / minute) + cfg.interval_min) * minute;
+  const remaining = roundId === null ? 0 : row.round_remaining - results.length;
+  const nextAt = roundId === null ? (Math.floor(now / minute) + cfg.interval_min) * minute : row.next_at;
   const streak = failure || row.batch_ceiling >= cfg.batch_size ? 0 : row.batch_streak + 1;
   const recover = streak >= 20;
   statements.push(
     trimLogs(db),
     sql(db, `UPDATE collector_state SET lease=NULL, lease_until=0, retry_at=?, failures=?,
       next_at=?, last_at=?, last_mode=?, total=total+?, batch_ceiling=?, batch_streak=?,
+      round_remaining=?, round_saved=round_saved+?, queue_after=0,
       day_total=CASE WHEN count_day=? THEN day_total ELSE 0 END+?, count_day=?
       WHERE source=? AND lease=?`, failure?.retryAt ?? 0, failure ? row.failures + 1 : 0,
     nextAt, end, lastMode, saved, row.batch_ceiling + Number(recover), recover ? 0 : streak,
+    remaining, roundId === null ? 0 : saved,
     today, todaySaved, today, source, token)
   );
   const committed = await db.batch(statements);
   if (!committed.at(-1).meta.changes) return { outcome: "superseded" };
-  if (failure) return { outcome: "error", ...failure, saved, processed: results.length };
+  if (failure) return { outcome: "error", ...failure, saved, processed: results.length, remaining };
   const last = results.at(-1);
   return { outcome: results.some(r => r.outcome === "ok") ? "ok" : "skipped", stage: last.stage, mode: last.mode,
-    detail: results.length === 1 ? last.detail : results.length + " 工程・" + saved + " 局保存", saved, processed: results.length };
+    detail: results.length === 1 ? last.detail : results.length + " 工程・" + saved + " 局保存", saved, processed: results.length, remaining };
 }
 
 function trimLogs(db) {
@@ -197,7 +209,8 @@ function trimLogs(db) {
 export async function status(db, source, now = Date.now()) {
   const [cfg, state, cursors, logs, uploads] = await db.batch([
     sql(db, "SELECT * FROM collector_settings WHERE source=?", source),
-    sql(db, "SELECT next_at,retry_at,lease_until,last_at,last_mode,total,count_day,day_total,quota_day,steps,manual_after,batch_ceiling FROM collector_state WHERE source=?", source),
+    sql(db, `SELECT next_at,retry_at,lease_until,last_at,last_mode,total,count_day,day_total,quota_day,steps,manual_after,
+      batch_ceiling,round_total,round_remaining,round_saved,round_started_at,round_trigger FROM collector_state WHERE source=?`, source),
     sql(db, "SELECT mode,position FROM collector_cursors WHERE source=? ORDER BY mode", source),
     sql(db, "SELECT at,trigger_kind,mode,stage,outcome,detail FROM collector_logs WHERE source=? ORDER BY id DESC LIMIT 30", source),
     db.prepare("SELECT id,name,size,received,parts,records,published_at FROM uploads ORDER BY created_at DESC,id LIMIT 20")
@@ -208,6 +221,9 @@ export async function status(db, source, now = Date.now()) {
     source, enabled: Boolean(c.enabled), rankFrom: c.rank_from, rankTo: c.rank_to,
     modes: [1, 5].filter(m => m === 1 ? c.one_min : c.five_min), interval: c.interval_min, batchSize: c.batch_size,
     effectiveBatchSize: Math.min(c.batch_size, s.batch_ceiling),
+    roundSize: c.round_size, roundActive: s.round_remaining > 0, roundTotal: s.round_total,
+    roundRemaining: s.round_remaining, roundSaved: s.round_saved, roundStartedAt: s.round_started_at,
+    roundTrigger: s.round_trigger, nextRoundAt: s.next_at,
     total: s.total, today: s.count_day === jstDay(now) ? s.day_total : 0,
     lastAt: s.last_at, nextAt: Math.max(s.next_at, s.retry_at, s.lease_until, s.manual_after), retryAt: s.retry_at,
     stepsUtc: s.quota_day === new Date(now).toISOString().slice(0, 10) ? s.steps : 0,
