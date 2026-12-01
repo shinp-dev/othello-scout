@@ -1,6 +1,9 @@
 package com.shinpstudio.othelloscout;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
@@ -20,6 +23,9 @@ public final class MainActivity extends Activity {
     private WebView web;
     private ValueCallback<Uri[]> picker;
     private byte[] pendingExport;
+    private boolean backPending;
+    private AlertDialog exitDialog;
+    private OnBackInvokedCallback backCallback;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -79,6 +85,31 @@ public final class MainActivity extends Activity {
             }
         });
         web.loadUrl(HOME);
+        if (Build.VERSION.SDK_INT >= 33) {
+            backCallback = this::handleScoutBack;
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback);
+        }
+    }
+
+    @Override public void onBackPressed() {
+        handleScoutBack();
+    }
+
+    private void handleScoutBack() {
+        if (web == null || backPending || isFinishing() || isDestroyed() || (exitDialog != null && exitDialog.isShowing())) return;
+        backPending = true;
+        web.evaluateJavascript("typeof window.scoutNavigateBack === 'function' ? window.scoutNavigateBack() : null", result -> {
+            backPending = false;
+            if (isFinishing() || isDestroyed()) return;
+            if ("true".equals(result)) return;
+            if (!"false".equals(result)) { toast("画面を読み込み中です"); return; }
+            exitDialog = new AlertDialog.Builder(this)
+                .setMessage("Othello Scoutを終了しますか？")
+                .setNegativeButton("キャンセル", null)
+                .setPositiveButton("終了", (dialog, which) -> finish())
+                .create();
+            exitDialog.show();
+        });
     }
 
     private WebResourceResponse quest(Uri uri) {
@@ -162,6 +193,8 @@ public final class MainActivity extends Activity {
 
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
     @Override protected void onDestroy() {
+        if (Build.VERSION.SDK_INT >= 33 && backCallback != null) getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback);
+        if (exitDialog != null) exitDialog.dismiss();
         if (picker != null) { picker.onReceiveValue(null); picker = null; }
         if (web != null) { web.removeJavascriptInterface("ScoutAndroid"); web.destroy(); }
         super.onDestroy();
