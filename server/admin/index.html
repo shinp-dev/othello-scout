@@ -31,6 +31,7 @@
       </section>
     </div>
     <section><h2>整理済み配布データ</h2><p>Windows整理ツールのサーバー同期で、新着分だけを不変のNDJSONとして登録します。</p><div class="metrics"><div><span>有効対局</span><strong id="valid">—</strong></div><div><span>未整理の生棋譜</span><strong id="unprocessed">—</strong></div><div><span>配布ファイル・容量</span><strong id="distSize">—</strong></div></div><p id="distDates"></p><p id="distActive"></p><ul id="uploads"></ul></section>
+    <section><h2>収集NGリスト</h2><p>取得不能が確認されたユーザーを自動登録し、1分戦・5分戦ともに除外します。収集済み棋譜は削除しません。通信障害やアクセス制限は従来どおり再試行を待ちます。</p><p id="ngCount">読み込み中</p><div class="scroll"><table><thead><tr><th>ユーザーID</th><th>登録日時</th><th>持ち時間・処理</th><th>理由</th><th>操作</th></tr></thead><tbody id="ngRows"></tbody></table></div><form id="ngRemove"><div class="inline wrap"><label>任意のIDを解除<input id="ngPlayer" type="text" maxlength="80" required></label><button type="submit" disabled>NG解除</button></div></form></section>
     <section><h2>収集ログ</h2><p id="last"></p><div class="scroll"><table><thead><tr><th>日時（日本時間）</th><th>実行</th><th>持ち時間</th><th>処理</th><th>結果</th><th>詳細</th></tr></thead><tbody id="logs"></tbody></table></div></section>
   </main>
 </body></html>

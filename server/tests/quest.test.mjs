@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { questSource, rankingPage, sources } from "../src/quest.mjs";
+import { questSource, rankingPage, sources, QuestTargetUnavailable } from "../src/quest.mjs";
 
 test("verified guest ranking request, framed response and page boundaries in both modes", async () => {
   for (const [mode, gtype] of [[1,"reversi1"], [5,"reversi"]]) {
@@ -44,4 +44,11 @@ test("upstream redirects, excessive bodies, and Retry-After are surfaced", async
   }
   const large = questSource(async () => new Response("x".repeat(32769)));
   await assert.rejects(large.game(5,"g"), e => e.status === 413);
+});
+
+test("observed HTTP 200 Game not found is target-specific, other unknown errors remain failures",async()=>{
+  const missing=questSource(async()=>new Response(JSON.stringify({error:"Game not found"})));
+  await assert.rejects(missing.game(1,"g"),e=>e instanceof QuestTargetUnavailable);
+  const unknown=questSource(async()=>new Response(JSON.stringify({error:"Overloaded"})));
+  await assert.rejects(unknown.game(1,"g"),e=>!(e instanceof QuestTargetUnavailable));
 });

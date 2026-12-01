@@ -8,10 +8,12 @@ import { tick, setEnabled, settings, status } from "../src/collector.mjs";
 import { enqueueRound, launchRound } from "../src/rounds.mjs";
 import { digest } from "../src/transfer.mjs";
 import { HttpError } from "../src/io.mjs";
+import { QuestTargetUnavailable } from "../src/quest.mjs";
 
 const migration = await readFile(new URL("../migrations/0001_raw_collector.sql", import.meta.url), "utf8");
 const batchMigration = await readFile(new URL("../migrations/0002_collector_batch.sql", import.meta.url), "utf8");
 const roundMigration = await readFile(new URL("../migrations/0003_collector_rounds.sql", import.meta.url), "utf8");
+const ngMigration = await readFile(new URL("../migrations/0004_collector_ng.sql", import.meta.url), "utf8");
 const assets = { html: "admin page", css: "css", js: "script" };
 const token = "a".repeat(42);
 const verifier = createHmac("sha256", token).update("othello-scout/admin/v1").digest("hex");
@@ -28,7 +30,7 @@ function api(path, { method = "GET", body, headers = {}, secret = verifier } = {
 beforeEach(async () => {
   platform = await getPlatformProxy({ configPath: "wrangler.jsonc", persist: false, remoteBindings: false, envFiles: [] });
   db = platform.env.DB;
-  await db.batch((migration + batchMigration + roundMigration).split(";").map(q => q.trim()).filter(Boolean).map(q => db.prepare(q)));
+  await db.batch((migration + batchMigration + roundMigration + ngMigration).split(";").map(q => q.trim()).filter(Boolean).map(q => db.prepare(q)));
   await db.prepare("UPDATE collector_settings SET batch_size=1").run();
   time = Date.parse("2026-12-01T01:00:00Z");
   adapter = { pageSize: 20, ranking: async () => ({ total: 2, players: [{ id: "one", rank: 1 }, { id: "two", rank: 2 }] }),
@@ -104,10 +106,10 @@ test("429 and Retry-After persist across manual/start/stop/settings, and quota g
   assert.equal((await run()).outcome, "waiting");
 });
 
-test("unavailable games advance; a failed D1 append rolls back cursor, count and log", async () => {
+test("unfinished games advance; a failed D1 append rolls back cursor, count and log", async () => {
   await settings(db, "quest", cfg);
   await run(); time += 10000; await run(); time += 10000;
-  adapter.game = async () => { throw new HttpError(404, "absent"); };
+  adapter.game = async () => null;
   assert.equal((await run()).outcome, "skipped"); time += 10000;
   adapter.game = async () => "invalid json"; // SQLite rejects it inside the same D1 batch.
   await assert.rejects(run());
@@ -284,4 +286,53 @@ test("two-part immutable upload, validation, concurrent replay, resume, and atom
   assert.equal(await (await api(base + "/part")).text(), a);
   assert.equal(await (await api(base + "/part?offset=" + size(a))).text(), b);
   assert.equal((await status(db, "quest", time)).total, 0);
+});
+
+test("one confirmed missing game registers player globally and skips their queued games in both modes", async () => {
+  await settings(db, "quest", {...cfg,rankFrom:1,rankTo:2,modes:[1,5]});
+  adapter.ranking = async mode => ({total:2,players:[{id:mode===1?"ONE":"one",rank:1},{id:"two",rank:2}]});
+  const calls=[];
+  adapter.history = async (mode,player)=>{calls.push(["history",mode,player]);return ["g","h"];};
+  adapter.game = async (mode,id)=>{calls.push(["game",mode,id]);throw new QuestTargetUnavailable("Quest: Game not found");};
+  const next=async()=>{const r=await run();time+=10000;return r;};
+  await next();await next();await next();await next();
+  const blocked=await next();
+  assert.equal(blocked.outcome,"skipped");
+  assert.equal((await next()).outcome,"skipped"); // other clock already queued the same player, no request
+  assert.equal(calls.filter(c=>c[0]==="game").length,1);
+  let s=await status(db,"quest",time);
+  assert.equal(s.ngCount,1);assert.equal(s.ngPlayers[0].player,"one");
+  assert.equal(s.ngPlayers[0].game_id,"g");assert.equal(s.retryAt,0);
+  assert.deepEqual(s.cursors.map(c=>[c.rank,c.stage,c.gamesLeft]),[[2,"history",0],[2,"history",0]]);
+  adapter.game=async()=>raw;
+  assert.equal((await next()).outcome,"ok");
+  assert.equal(calls.at(-1)[2],"two");
+  // Admin can remove the exclusion (case-insensitive), never without authorization.
+  const denied=await api("/api/collector/ng",{method:"DELETE",body:JSON.stringify({player:"ONE"}),headers:{Authorization:"Bearer wrong"}});
+  assert.equal(denied.status,401);
+  assert.equal((await api("/api/collector/ng",{method:"DELETE",body:JSON.stringify({player:"ONE"})})).status,200);
+  assert.equal((await status(db,"quest",time)).ngCount,0);
+});
+
+test("persisted NG player is filtered from subsequent ranking pages and history 404 registers once",async()=>{
+  await settings(db,"quest",{...cfg,rankFrom:1,rankTo:2});
+  adapter.history=async()=>{throw new HttpError(404,"not found");};
+  const next=async()=>{const r=await run();time+=10000;return r;};
+  await next();assert.equal((await next()).outcome,"skipped");
+  let s=await status(db,"quest",time);assert.equal(s.ngCount,1);assert.equal(s.ngPlayers[0].stage,"history");
+  // Complete the remaining player; next ranking page must exclude the first even after a fresh invocation.
+  let calls=[];adapter.history=async(_mode,player)=>{calls.push(player);return [];};
+  await next();await next();await next();assert.deepEqual(calls,["two","two"]);
+  s=await status(db,"quest",time);assert.equal(s.ngCount,1);assert.equal(s.retryAt,0);
+});
+
+test("unknown response, server outage, throttling and explicit Retry-After never create NG entries",async()=>{
+  await settings(db,"quest",cfg);
+  await run();time+=10000;await run();time+=10000;
+  for(const err of [new Error("Quest応答を確認してください (game)"),new HttpError(503,"outage"),new HttpError(429,"rate limit"),new HttpError(404,"retry requested",time+864000000)]){
+    adapter.game=async()=>{throw err;};
+    const result=await run();assert.equal(result.outcome,"error");
+    const s=await status(db,"quest",time);assert.equal(s.ngCount,0);assert.equal(s.cursors[0].gamesLeft,2);
+    time=result.retryAt+10000;
+  }
 });
