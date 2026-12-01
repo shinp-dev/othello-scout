@@ -20,8 +20,9 @@
       <section><h2>収集設定</h2><form id="settings">
         <fieldset><legend>ランキング範囲</legend><div class="inline"><label><span class="sr">開始順位</span><input id="from" type="number" min="1" max="10000" required> 位</label><span>〜</span><label><span class="sr">終了順位</span><input id="to" type="number" min="1" max="10000" required> 位</label></div></fieldset>
         <fieldset><legend>持ち時間</legend><div class="inline"><label><input id="one" type="checkbox"> 1分戦</label><label><input id="five" type="checkbox"> 5分戦</label></div></fieldset>
-        <label class="field" for="interval">実行間隔</label><div class="inline"><input id="interval" type="number" min="1" max="1440" required> 分</div>
-        <label class="field" for="batchSize">1回の取得工程数</label><div class="inline"><input id="batchSize" type="number" min="1" max="20" required> 工程まで</div>
+        <label class="field" for="interval">収集開始間隔</label><div class="inline"><input id="interval" type="number" min="1" max="1440" required> 分</div>
+        <label class="field" for="roundSize">1回の収集工程数</label><div class="inline"><input id="roundSize" type="number" min="1" max="600" required> 工程まで</div>
+        <label class="field" for="batchSize">内部の処理上限</label><div class="inline"><input id="batchSize" type="number" min="1" max="20" required> 工程ずつ</div>
         <button class="primary" type="submit" disabled>設定を保存</button>
       </form></section>
       <section><h2>生棋譜のエクスポート</h2><p>取得時のJSONをNDJSONで保存します。最初の分割で出力範囲が確定します。</p>

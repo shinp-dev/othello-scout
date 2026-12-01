@@ -5,15 +5,17 @@ import { createHmac } from "node:crypto";
 import { getPlatformProxy } from "wrangler";
 import { handle } from "../src/app.mjs";
 import { tick, setEnabled, settings, status } from "../src/collector.mjs";
+import { enqueueRound, launchRound } from "../src/rounds.mjs";
 import { digest } from "../src/transfer.mjs";
 import { HttpError } from "../src/io.mjs";
 
 const migration = await readFile(new URL("../migrations/0001_raw_collector.sql", import.meta.url), "utf8");
 const batchMigration = await readFile(new URL("../migrations/0002_collector_batch.sql", import.meta.url), "utf8");
+const roundMigration = await readFile(new URL("../migrations/0003_collector_rounds.sql", import.meta.url), "utf8");
 const assets = { html: "admin page", css: "css", js: "script" };
 const token = "a".repeat(42);
 const verifier = createHmac("sha256", token).update("othello-scout/admin/v1").digest("hex");
-let platform, db, time, adapter, registry;
+let platform, db, time, adapter, registry, messages, queue;
 const clock = () => time;
 const raw = '{ "id":"g", "gtype":"reversi", "finished":true, "position":{"moves":[{"m":"f5","t":40}]} }';
 const cfg = { rankFrom: 2, rankTo: 2, modes: [5], interval: 5 };
@@ -21,17 +23,19 @@ const run = (kind = "manual") => tick(db, "quest", kind, registry, clock, async 
 function api(path, { method = "GET", body, headers = {}, secret = verifier } = {}) {
   return handle(new Request("https://scout.test" + path, {
     method, body, headers: { Authorization: "Bearer " + token, "X-Scout-Request": "admin", ...headers }
-  }), { DB: db, ADMIN_VERIFIER: secret }, assets, registry);
+  }), { DB: db, ADMIN_VERIFIER: secret, COLLECT_QUEUE: queue }, assets);
 }
 beforeEach(async () => {
   platform = await getPlatformProxy({ configPath: "wrangler.jsonc", persist: false, remoteBindings: false, envFiles: [] });
   db = platform.env.DB;
-  await db.batch((migration + batchMigration).split(";").map(q => q.trim()).filter(Boolean).map(q => db.prepare(q)));
+  await db.batch((migration + batchMigration + roundMigration).split(";").map(q => q.trim()).filter(Boolean).map(q => db.prepare(q)));
   await db.prepare("UPDATE collector_settings SET batch_size=1").run();
   time = Date.parse("2026-12-01T01:00:00Z");
   adapter = { pageSize: 20, ranking: async () => ({ total: 2, players: [{ id: "one", rank: 1 }, { id: "two", rank: 2 }] }),
     history: async (_mode, id) => { assert.equal(id, "two"); return ["g", "g"]; }, game: async () => raw };
   registry = new Map([["quest", adapter]]);
+  messages = [];
+  queue = { send: async (body, options) => messages.push({body, options}) };
 });
 afterEach(async () => { if (platform) await platform.dispose(); });
 
@@ -164,6 +168,70 @@ test("narrowing ranking range keeps pending games for an included player", async
   const s = await status(db, "quest", time);
   assert.deepEqual(s.cursors.map(c => [c.rank,c.stage,c.gamesLeft]), [[1,"game",2]]);
   time += 10000; assert.equal((await run()).saved,1);
+});
+
+test("30-minute round spans separately acknowledged chunks and waits for its next start", async () => {
+  await settings(db, "quest", { rankFrom:1,rankTo:2,modes:[1,5],interval:30,batchSize:20,roundSize:60 });
+  adapter.history = async () => Array.from({length:30}, () => "g");
+  await setEnabled(db,"quest",true);
+  const start = await launchRound(db,"quest","cron",queue,clock);
+  assert.equal(start.outcome,"queued");
+  assert.equal(messages.length,1);
+  assert.equal((await launchRound(db,"quest","cron",queue,clock)).outcome,"waiting");
+  const due = time + 30*60000;
+  let saved = 0;
+  for (let index=0;index<3;index++) {
+    const message=messages.shift();
+    assert.equal(message.body.roundId,start.roundId);
+    const result = await tick(db,"quest","cron",registry,clock,async()=>{},message.body.roundId);
+    assert.equal(result.processed,20);
+    saved += result.saved;
+    assert.equal(result.remaining,60-(index+1)*20);
+    if (result.remaining>0) {
+      await enqueueRound(db,"quest",queue,start.roundId,time);
+      assert.equal(messages[0].options.delaySeconds,10);
+      time += 10000;
+    }
+  }
+  const done=await status(db,"quest",time);
+  assert.equal(done.roundActive,false);
+  assert.equal(done.roundSaved,saved);
+  assert.equal(done.total,saved);
+  assert.equal(done.roundRemaining,0);
+  assert.equal(done.nextRoundAt,due);
+  time += 10000;
+  assert.equal((await launchRound(db,"quest","cron",queue,clock)).outcome,"waiting");
+  time=due;
+  const next=await launchRound(db,"quest","cron",queue,clock);
+  assert.equal(next.outcome,"queued");
+  assert.notEqual(next.roundId,start.roundId);
+  assert.equal((await tick(db,"quest","cron",registry,clock,async()=>{},start.roundId)).outcome,"waiting");
+});
+
+test("manual round is queued while stopped and a stop cancels stale messages", async () => {
+  await settings(db,"quest",{...cfg,roundSize:60,batchSize:20});
+  const response=await api("/api/collector/run",{method:"POST"});
+  const started=await response.json();
+  assert.equal(started.outcome,"queued");
+  assert.equal((await status(db,"quest")).roundActive,true);
+  await setEnabled(db,"quest",false);
+  assert.equal((await status(db,"quest")).roundActive,false);
+  assert.equal((await tick(db,"quest","cron",registry,Date.now,async()=>{},started.roundId)).outcome,"waiting");
+});
+
+test("Cron recovers a lost queue notification without starting another round", async () => {
+  await settings(db,"quest",{...cfg,roundSize:600,interval:30});
+  await setEnabled(db,"quest",true);
+  await assert.rejects(launchRound(db,"quest","cron",{send:async()=>{throw Error("lost");}},clock));
+  const before=await status(db,"quest",time);
+  assert.equal(before.roundRemaining,600);
+  time+=60000;
+  assert.equal((await launchRound(db,"quest","cron",queue,clock)).outcome,"waiting");
+  time+=60000;
+  const restored=await launchRound(db,"quest","cron",queue,clock);
+  assert.equal(restored.outcome,"queued");
+  assert.equal(restored.remaining,600);
+  assert.equal((await status(db,"quest",time)).nextRoundAt,before.nextRoundAt);
 });
 
 test("auth covers HTML, assets, download and controls; configuration errors fail closed", async () => {

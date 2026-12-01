@@ -20,6 +20,7 @@ function message(text, error = false) {
 function lock(value) {
   busy = value;
   document.querySelectorAll("button").forEach(b => { b.disabled = value || (!data && b.id !== "refresh"); });
+  if (!value && data?.roundActive) el("run").disabled = true;
 }
 async function action(fn) {
   if (busy) return;
@@ -31,21 +32,27 @@ async function action(fn) {
 async function refresh() {
   data = await (await request("/api/status")).json();
   const paused = data.retryAt > Date.now();
-  el("state").textContent = !data.enabled ? "自動収集は停止中" : paused ? "再試行まで待機中" : "自動収集中";
-  el("state").dataset.live = String(data.enabled && !paused);
-  el("toggle").textContent = data.enabled ? "自動収集を停止" : "自動収集を開始";
+  el("state").textContent = paused && (data.enabled || data.roundActive) ? "再試行まで待機中" :
+    data.roundActive ? (data.roundTrigger === "manual" ? "手動収集中" : "自動収集中") :
+    data.enabled ? "次回収集まで待機中" : "自動収集は停止中";
+  el("state").dataset.live = String(data.roundActive && !paused);
+  el("toggle").textContent = data.enabled || data.roundActive ? "収集を停止" : "自動収集を開始";
   el("total").textContent = data.total.toLocaleString("ja-JP");
   el("today").textContent = data.today.toLocaleString("ja-JP");
   el("next").textContent = !data.enabled ? "停止中" : data.stepsUtc >= 1440 ? "翌日 9:00 以降" :
-    data.nextAt > Date.now() ? when(data.nextAt) + " 以降" : "次の毎分トリガー";
-  el("cursor").textContent = data.cursors.length ? data.cursors.map(c => c.mode + "分戦 " + c.rank + "位・" + phase[c.stage] +
+    Math.max(data.nextRoundAt, data.retryAt) > Date.now() ? when(Math.max(data.nextRoundAt, data.retryAt)) + " 以降" :
+    data.roundActive ? "今回完了後" : "次の毎分トリガー";
+  const cursor = data.cursors.length ? data.cursors.map(c => c.mode + "分戦 " + c.rank + "位・" + phase[c.stage] +
     (c.gamesLeft ? " 残り" + c.gamesLeft + "局" : "")).join("　／　") : "初回はランキングから取得します。";
+  el("cursor").textContent = (data.roundTotal ? (data.roundActive ? "今回 " : "前回 ") +
+    (data.roundTotal - data.roundRemaining) + "/" + data.roundTotal + "工程・" + data.roundSaved + "局保存　／　" : "") + cursor;
   if (!editing) {
     el("from").value = data.rankFrom; el("to").value = data.rankTo; el("interval").value = data.interval;
     el("batchSize").value = data.batchSize;
+    el("roundSize").value = data.roundSize;
     el("one").checked = data.modes.includes(1); el("five").checked = data.modes.includes(5);
   }
-  el("last").textContent = "最終実行 " + when(data.lastAt) + "　・　本日の実行 " + data.stepsUtc + " / 1,440 回（UTC）" +
+  el("last").textContent = "最終実行 " + when(data.lastAt) + "　・　本日の内部実行 " + data.stepsUtc + " / 1,440 回（UTC）" +
     "　・　実行あたり最大 " + data.effectiveBatchSize + " 工程";
   const rows = data.logs.map(r => {
     const tr = document.createElement("tr");
@@ -70,16 +77,16 @@ async function refresh() {
 }
 el("refresh").onclick = () => action(refresh);
 el("toggle").onclick = () => action(async () => {
-  const enabled = !data.enabled;
+  const enabled = !(data.enabled || data.roundActive);
   await send("/api/collector/" + (enabled ? "start" : "stop"), "POST");
   message(enabled ? "自動収集を開始しました。" : "停止しました。取得位置を保存しました。");
   await refresh();
 });
 el("run").onclick = () => action(async () => {
   const r = await send("/api/collector/run", "POST");
-  const responses = { waiting: "実行間隔・上限・再試行待ち、または別の実行中です。", superseded: "設定変更を反映しました。", error: "取得失敗。再試行は " + when(r.retryAt) + " 以降です。" };
-  message(r.outcome === "error" ? (r.saved ? r.saved + " 局保存。 " : "") + responses.error :
-    responses[r.outcome] ?? (r.processed > 1 ? r.detail : phase[r.stage] + "　" + r.detail), r.outcome === "error");
+  const responses = { queued: "収集を開始しました。最大 " + r.remaining + " 工程を順次処理します。",
+    waiting: "上限・再試行待ち、または別の収集中です。" };
+  message(responses[r.outcome] ?? r.outcome);
   await refresh();
 });
 el("settings").oninput = () => { editing = true; };
@@ -87,7 +94,8 @@ el("settings").onsubmit = e => {
   e.preventDefault();
   action(async () => {
     const modes = [1, 5].filter(m => el(m === 1 ? "one" : "five").checked);
-    await send("/api/settings", "PUT", { rankFrom: Number(el("from").value), rankTo: Number(el("to").value"), modes, interval: Number(el("interval").value), batchSize: Number(el("batchSize").value) });
+    await send("/api/settings", "PUT", { rankFrom: Number(el("from").value), rankTo: Number(el("to").value), modes,
+      interval: Number(el("interval").value), batchSize: Number(el("batchSize").value), roundSize: Number(el("roundSize").value) });
     editing = false; message("収集設定を保存しました。"); await refresh();
   });
 };
@@ -173,3 +181,6 @@ async function downloadProcessed(upload) {
   save(new Blob(blobs, { type: "application/x-ndjson" }), upload.name.replace(/\.[^.]+$/, "") + ".ndjson");
 }
 action(refresh);
+setInterval(() => {
+  if (data && !busy && !editing && document.visibilityState === "visible") action(refresh);
+}, 15000);
