@@ -8,6 +8,10 @@
 
 Windows用の [棋譜整理ツール](processor/README.md) は、管理画面から保存した生棋譜を複数まとめて検証し、同一対局IDの重複を除き、初手F5へ盤面を統一したアップロード用NDJSONを作成します。単体EXEは [GitHub Releases](https://github.com/shinp-dev/othello-scout/releases) から取得できます。
 
+## 報告書
+
+- [2026年12月2日：整理済み棋譜の差分管理移行報告書](docs/reports/2026-12-02-incremental-distribution.md)
+
 ## GitHub Pages
 Settings → Pages → Build and deployment → Deploy from a branch → main / (root) → Save。
 公開後の予定URL: https://shinp-dev.github.io/othello-scout/
