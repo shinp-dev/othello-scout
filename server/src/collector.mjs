@@ -60,10 +60,25 @@ function skipPlayer(position) {
   position.players.shift();
 }
 
-export async function removeNg(db, source, player) {
-  if (typeof player !== "string" || !/^[A-Za-z0-9_.:@-]{1,80}$/.test(player))
+function validatePlayerId(player) {
+  const id = typeof player === "string" ? player.trim() : "";
+  if (!/^[A-Za-z0-9_.:@-]{1,80}$/.test(id))
     throw new HttpError(400, "ユーザーIDを確認してください");
-  await sql(db, "DELETE FROM collector_ng WHERE source=? AND player_key=?", source,playerKey(player)).run();
+  return id;
+}
+
+export async function addNg(db, source, player) {
+  const id = validatePlayerId(player);
+  const result = await sql(db, `INSERT INTO collector_ng(source,player_key,player,stage,reason,created_at)
+    VALUES(?,?,?,'manual','管理者による除外',?) ON CONFLICT(source,player_key) DO NOTHING`,
+  source, playerKey(id), id, Date.now()).run();
+  return result.meta.changes === 1;
+}
+
+export async function removeNg(db, source, player) {
+  const result = await sql(db, "DELETE FROM collector_ng WHERE source=? AND player_key=?",
+    source, playerKey(validatePlayerId(player))).run();
+  return result.meta.changes === 1;
 }
 
 async function advance(adapter, cfg, mode, position, ng, loadNg) {
@@ -252,7 +267,9 @@ function trimLogs(db) {
   return db.prepare("DELETE FROM collector_logs WHERE id <= (SELECT MAX(id)-300 FROM collector_logs)");
 }
 
-export async function status(db, source, now = Date.now()) {
+const ngPageSize = 100;
+
+export async function status(db, source, now = Date.now(), ngOffset = 0) {
   const [cfg, state, cursors, logs, uploads, ng, ngCount] = await db.batch([
     sql(db, "SELECT * FROM collector_settings WHERE source=?", source),
     sql(db, `SELECT next_at,retry_at,lease_until,last_at,last_mode,total,count_day,day_total,quota_day,steps,manual_after,
@@ -260,7 +277,8 @@ export async function status(db, source, now = Date.now()) {
     sql(db, "SELECT mode,position FROM collector_cursors WHERE source=? ORDER BY mode", source),
     sql(db, "SELECT at,trigger_kind,mode,stage,outcome,detail FROM collector_logs WHERE source=? ORDER BY id DESC LIMIT 30", source),
     db.prepare("SELECT id,name,size,received,parts,records,published_at FROM uploads ORDER BY created_at DESC,id LIMIT 20"),
-    sql(db, "SELECT player,mode,stage,game_id,reason,created_at FROM collector_ng WHERE source=? ORDER BY created_at DESC,player_key LIMIT 100",source),
+    sql(db, `SELECT player,mode,stage,game_id,reason,created_at FROM collector_ng
+      WHERE source=? ORDER BY created_at DESC,player_key LIMIT ? OFFSET ?`, source, ngPageSize, ngOffset),
     sql(db, "SELECT COUNT(*) AS count FROM collector_ng WHERE source=?",source)
   ]);
   const s = state.results[0];
@@ -279,6 +297,6 @@ export async function status(db, source, now = Date.now()) {
       const p = JSON.parse(r.position);
       return { mode: r.mode, stage: stageOf(p), rank: p.players[0]?.rank ?? p.nextRank, gamesLeft: p.games.length };
     }),
-    logs: logs.results, uploads: uploads.results, ngPlayers: ng.results, ngCount: ngCount.results[0].count
+    logs: logs.results, uploads: uploads.results, ngPlayers: ng.results, ngCount: ngCount.results[0].count, ngPageSize
   };
 }

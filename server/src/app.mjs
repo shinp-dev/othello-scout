@@ -1,5 +1,5 @@
 import { HttpError, parseJson, readText, param, utf8 } from "./io.mjs";
-import { removeNg, setEnabled, settings, status } from "./collector.mjs";
+import { addNg, removeNg, setEnabled, settings, status } from "./collector.mjs";
 import { launchRound } from "./rounds.mjs";
 import { distributionRoute } from "./distribution.mjs";
 import { beginUpload, exportRaw, limits, publish, putPart, readPublishedPart } from "./transfer.mjs";
@@ -50,7 +50,7 @@ async function route(req, env, assets) {
     if (["/", "/admin", "/admin/"].includes(path)) return new Response(assets.html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
     if (path === "/admin/style.css") return new Response(assets.css, { headers: { "Content-Type": "text/css; charset=utf-8" } });
     if (path === "/admin/app.js") return new Response(assets.js, { headers: { "Content-Type": "text/javascript; charset=utf-8" } });
-    if (path === "/api/status") return json({ ...await status(env.DB, "quest"), limits });
+    if (path === "/api/status") return json({ ...await status(env.DB, "quest", Date.now(), param(url, "ngOffset", 0)), limits });
     if (path === "/api/raw/export") return exportRaw(env.DB, url);
   } else {
     const origin = req.headers.get("Origin");
@@ -65,9 +65,10 @@ async function route(req, env, assets) {
   if (req.method === "POST" && path === "/api/collector/start") { await setEnabled(env.DB, "quest", true); return json({ enabled: true }); }
   if (req.method === "POST" && path === "/api/collector/stop") { await setEnabled(env.DB, "quest", false); return json({ enabled: false }); }
   if (req.method === "POST" && path === "/api/collector/run") return json(await launchRound(env.DB, "quest", "manual", env.COLLECT_QUEUE));
-  if (req.method === "DELETE" && path === "/api/collector/ng") {
-    await removeNg(env.DB, "quest", parseJson(await readText(req, 2048))?.player);
-    return json({ ok: true });
+  if (path === "/api/collector/ng" && (req.method === "POST" || req.method === "DELETE")) {
+    const player = parseJson(await readText(req, 2048))?.player;
+    if (req.method === "POST") return json({ added: await addNg(env.DB, "quest", player) });
+    return json({ ok: true, removed: await removeNg(env.DB, "quest", player) });
   }
   if (req.method === "PUT" && path === "/api/settings") {
     await settings(env.DB, "quest", parseJson(await readText(req, 2048)));

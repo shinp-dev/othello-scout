@@ -14,6 +14,7 @@ const migration = await readFile(new URL("../migrations/0001_raw_collector.sql",
 const batchMigration = await readFile(new URL("../migrations/0002_collector_batch.sql", import.meta.url), "utf8");
 const roundMigration = await readFile(new URL("../migrations/0003_collector_rounds.sql", import.meta.url), "utf8");
 const ngMigration = await readFile(new URL("../migrations/0004_collector_ng.sql", import.meta.url), "utf8");
+const ngManualMigration = await readFile(new URL("../migrations/0005_collector_ng_manual.sql", import.meta.url), "utf8");
 const assets = { html: "admin page", css: "css", js: "script" };
 const token = "a".repeat(42);
 const verifier = createHmac("sha256", token).update("othello-scout/admin/v1").digest("hex");
@@ -30,7 +31,8 @@ function api(path, { method = "GET", body, headers = {}, secret = verifier } = {
 beforeEach(async () => {
   platform = await getPlatformProxy({ configPath: "wrangler.jsonc", persist: false, remoteBindings: false, envFiles: [] });
   db = platform.env.DB;
-  await db.batch((migration + batchMigration + roundMigration + ngMigration).split(";").map(q => q.trim()).filter(Boolean).map(q => db.prepare(q)));
+  await db.batch((migration + batchMigration + roundMigration + ngMigration + ngManualMigration)
+    .split(";").map(q => q.trim()).filter(Boolean).map(q => db.prepare(q)));
   await db.prepare("UPDATE collector_settings SET batch_size=1").run();
   time = Date.parse("2026-12-01T01:00:00Z");
   adapter = { pageSize: 20, ranking: async () => ({ total: 2, players: [{ id: "one", rank: 1 }, { id: "two", rank: 2 }] }),
@@ -335,4 +337,34 @@ test("unknown response, server outage, throttling and explicit Retry-After never
     const s=await status(db,"quest",time);assert.equal(s.ngCount,0);assert.equal(s.cursors[0].gamesLeft,2);
     time=result.retryAt+10000;
   }
+});
+
+test("admin adds and releases NG IDs and can inspect a second page without changing automatic reasons", async () => {
+  const path = "/api/collector/ng";
+  const mutate = (method, player, headers) => api(path, { method, body: JSON.stringify({player}), headers });
+  assert.equal((await mutate("POST", "two", { Authorization: "Bearer wrong" })).status, 401);
+  assert.equal((await mutate("POST", "two", { "X-Scout-Request": "" })).status, 403);
+  assert.equal((await mutate("POST", "bad/id")).status, 400);
+  assert.deepEqual(await (await mutate("POST", "  Two  ")).json(), { added: true });
+  assert.deepEqual(await (await mutate("POST", "two")).json(), { added: false });
+
+  await settings(db, "quest", cfg);
+  await run();
+  const blocked = await status(db, "quest", time);
+  assert.equal(blocked.cursors[0].stage, "ranking");
+  assert.equal(blocked.ngCount, 1);
+  assert.deepEqual([blocked.ngPlayers[0].player, blocked.ngPlayers[0].stage, blocked.ngPlayers[0].mode],
+    ["Two", "manual", null]);
+
+  await db.prepare(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100)
+    INSERT INTO collector_ng(source,player_key,player,mode,stage,reason,created_at)
+    SELECT 'quest','auto-'||i,'auto-'||i,1,'history','Quest HTTP 404',i FROM n`).run();
+  assert.deepEqual(await (await mutate("POST", "AUTO-1")).json(), { added: false });
+  const secondPage = await (await api("/api/status?ngOffset=100")).json();
+  assert.equal(secondPage.ngCount, 101);
+  assert.equal(secondPage.ngPlayers.length, 1);
+  assert.equal(secondPage.ngPlayers[0].reason, "Quest HTTP 404");
+  assert.equal(secondPage.ngPlayers[0].stage, "history");
+  assert.deepEqual(await (await mutate("DELETE", "TWO")).json(), { ok: true, removed: true });
+  assert.deepEqual(await (await mutate("DELETE", "two")).json(), { ok: true, removed: false });
 });
