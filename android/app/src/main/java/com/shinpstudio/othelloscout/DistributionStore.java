@@ -22,19 +22,32 @@ final class DistributionStore extends SQLiteOpenHelper {
     final Map<String,String> branchCache=new LinkedHashMap<String,String>(64,0.75f,true){
         protected boolean removeEldestEntry(Map.Entry<String,String> e){return size()>64;}
     };
-    DistributionStore(Context context){super(context,"scout-distribution.sqlite",null,1);temp=new File(context.getCacheDir(),"scout-distribution.part");setWriteAheadLoggingEnabled(true);}
+    DistributionStore(Context context){super(context,"scout-distribution.sqlite",null,2);temp=new File(context.getCacheDir(),"scout-distribution.part");setWriteAheadLoggingEnabled(true);}
     @Override public void onCreate(SQLiteDatabase db){
         db.execSQL("CREATE TABLE meta(k TEXT PRIMARY KEY,v TEXT NOT NULL)");
         db.execSQL("CREATE TABLE files(id TEXT PRIMARY KEY,seq INTEGER UNIQUE NOT NULL,hash TEXT NOT NULL)");
         db.execSQL("CREATE TABLE download(id TEXT PRIMARY KEY,offset INTEGER NOT NULL,chain TEXT NOT NULL)");
-        db.execSQL("CREATE TABLE games(source TEXT NOT NULL,id TEXT NOT NULL,hash TEXT NOT NULL,seq INTEGER NOT NULL,deleted INTEGER NOT NULL,mode INTEGER,dated TEXT,black TEXT,white TEXT,br REAL,wr REAL,steps TEXT,record TEXT,PRIMARY KEY(source,id)) WITHOUT ROWID");
+        db.execSQL("CREATE TABLE games(source TEXT NOT NULL,id TEXT NOT NULL,hash TEXT NOT NULL,seq INTEGER NOT NULL,deleted INTEGER NOT NULL,mode INTEGER,dated TEXT,black TEXT,white TEXT,br REAL,wr REAL,br_after REAL,wr_after REAL,steps TEXT,record TEXT,PRIMARY KEY(source,id)) WITHOUT ROWID");
         db.execSQL("CREATE INDEX games_black ON games(mode,black,dated DESC) WHERE deleted=0");
         db.execSQL("CREATE INDEX games_white ON games(mode,white,dated DESC) WHERE deleted=0");
         db.execSQL("CREATE INDEX games_steps ON games(mode,steps) WHERE deleted=0");
         db.execSQL("CREATE INDEX games_br ON games(mode,br,steps) WHERE deleted=0");
         db.execSQL("CREATE INDEX games_wr ON games(mode,wr,steps) WHERE deleted=0");
     }
-    @Override public void onUpgrade(SQLiteDatabase db,int a,int b){throw new IllegalStateException("Unsupported distribution schema");}
+    @Override public void onUpgrade(SQLiteDatabase db,int a,int b){
+        if(a==1&&b==2){
+            db.execSQL("ALTER TABLE games ADD COLUMN br_after REAL");
+            db.execSQL("ALTER TABLE games ADD COLUMN wr_after REAL");
+            try(Cursor c=db.rawQuery("SELECT source,id,record FROM games WHERE deleted=0",null)){
+                while(c.moveToNext()){
+                    JSONObject g=new JSONObject(c.getString(2));ContentValues v=new ContentValues();
+                    if(!g.isNull("br_after"))v.put("br_after",g.getDouble("br_after"));else v.putNull("br_after");
+                    if(!g.isNull("wr_after"))v.put("wr_after",g.getDouble("wr_after"));else v.putNull("wr_after");
+                    db.update("games",v,"source=? AND id=?",new String[]{c.getString(0),c.getString(1)});
+                }
+            }catch(JSONException e){throw new IllegalStateException("Invalid stored game",e);}
+        }else throw new IllegalStateException("Unsupported distribution schema");
+    }
     static String hash(byte[] bytes)throws Exception{
         byte[] digest=MessageDigest.getInstance("SHA-256").digest(bytes);StringBuilder b=new StringBuilder();
         for(byte x:digest){b.append(Character.forDigit((x&255)>>>4,16));b.append(Character.forDigit(x&15,16));}return b.toString();
@@ -73,12 +86,10 @@ final class DistributionStore extends SQLiteOpenHelper {
         // Validate the entire manifest before changing an existing data set.
         for(int i=0;i<files.length();i++){
             JSONObject f=files.getJSONObject(i);
-            require(f.getLong("sequence")==i+1&&f.getString("format").equals("ndjson")&&f.getString("state").equals("published")&&f.getString("id").matches("[a-f0-9]{32}")&&f.getString("hash").matches("[a-f0-9]{64}")&&f.getLong("size")>0&&f.getLong("size")<=32*1024*1024,"不正な配布ファイル");
+            require(f.getLong("sequence")==i+1&&f.getString("format").equals("ndjson")&&f.getString("state").equals("published")&&f.getString("hash_algorithm").equals("sha256-part-chain")&&f.getString("id").matches("[a-f0-9]{32}")&&f.getString("hash").matches("[a-f0-9]{64}")&&f.getLong("size")>0&&f.getLong("size")<=32*1024*1024,"不正な配布ファイル");
         }
         if(!dataset.equals(meta(db,"dataset"))){
-            db.beginTransaction();try{
-                db.execSQL("DELETE FROM games");db.execSQL("DELETE FROM files");db.execSQL("DELETE FROM download");meta(db,"dataset",dataset);meta(db,"valid_count","0");db.setTransactionSuccessful();
-            }finally{db.endTransaction();}
+            resetDataset(db,dataset);
             temp.delete();synchronized(branchCache){branchCache.clear();}
         }
         for(int i=0;i<files.length();i++){
@@ -109,6 +120,11 @@ final class DistributionStore extends SQLiteOpenHelper {
             temp.delete();synchronized(branchCache){branchCache.clear();}
         }
     }
+    static void resetDataset(SQLiteDatabase db,String dataset){
+        db.beginTransaction();
+        try{db.execSQL("DELETE FROM games");db.execSQL("DELETE FROM files");db.execSQL("DELETE FROM download");meta(db,"dataset",dataset);meta(db,"valid_count","0");db.setTransactionSuccessful();}
+        finally{db.endTransaction();}
+    }
     // Entire file is transactional. Interrupted import rolls back both games and file marker.
     static void importFile(SQLiteDatabase db,File temp,JSONObject f,long seq)throws Exception{
         db.beginTransaction();
@@ -130,7 +146,7 @@ final class DistributionStore extends SQLiteOpenHelper {
                     JSONArray moves=g.getJSONArray("moves");require(moves.length()>0&&moves.length()<=128&&moves.getInt(0)==37,"正規化棋譜不正");
                     StringBuilder steps=new StringBuilder();
                     for(int j=0;j<moves.length();j++){int m=moves.getInt(j);require(m>=-1&&m<64,"着手不正");int n=m==-1?255:m;steps.append(Character.forDigit(n>>>4,16)).append(Character.forDigit(n&15,16));}
-                    v.put("mode",mode);v.put("dated",g.getString("date"));v.put("black",g.getString("black"));v.put("white",g.getString("white"));if(!g.isNull("br"))v.put("br",g.getDouble("br"));if(!g.isNull("wr"))v.put("wr",g.getDouble("wr"));v.put("steps",steps.toString());v.put("record",record);
+                    v.put("mode",mode);v.put("dated",g.getString("date"));v.put("black",g.getString("black"));v.put("white",g.getString("white"));if(!g.isNull("br"))v.put("br",g.getDouble("br"));if(!g.isNull("wr"))v.put("wr",g.getDouble("wr"));if(!g.isNull("br_after"))v.put("br_after",g.getDouble("br_after"));if(!g.isNull("wr_after"))v.put("wr_after",g.getDouble("wr_after"));v.put("steps",steps.toString());v.put("record",record);
                 }
                 require(db.insertWithOnConflict("games",null,v,SQLiteDatabase.CONFLICT_REPLACE)!=-1,"棋譜保存エラー");rows++;
             }
@@ -191,15 +207,24 @@ final class DistributionStore extends SQLiteOpenHelper {
             while(c.moveToNext())result.put(new JSONObject(c.getString(0)));
         }return result;
     }
-    JSONObject players(int mode,String sort,String search,int limit)throws Exception{
+    JSONObject players(int mode,String sort,String search,int limit,String nicknameIds)throws Exception{
         require((mode==1||mode==5)&&search.length()<=100,"抽出条件不正");limit=Math.max(1,Math.min(limit,10000));
         SQLiteDatabase db=getReadableDatabase();String m=Integer.toString(mode);
-        String cte="WITH p AS (SELECT black id,br rating,dated FROM games WHERE mode=? AND deleted=0 UNION ALL SELECT white,wr,dated FROM games WHERE mode=? AND deleted=0), a AS (SELECT id,COUNT(*) n,rating,MAX(dated) latest FROM p GROUP BY id) ";
+                String cte="WITH p AS (SELECT black id,COALESCE(br_after,br) rating,dated, games.id game_id FROM games WHERE mode=? AND deleted=0 UNION ALL SELECT white,COALESCE(wr_after,wr),dated,games.id FROM games WHERE mode=? AND deleted=0), a AS (SELECT id,COUNT(*) n,rating,MAX(CASE WHEN rating IS NOT NULL THEN dated||'|'||game_id END) latest FROM p GROUP BY id) ";
+        JSONArray aliases=new JSONArray(nicknameIds);require(aliases.length()<=512,"検索条件が多すぎます");
+        ArrayList<String> args=new ArrayList<>(Arrays.asList(m,m,search.toLowerCase(Locale.ROOT)));
+        StringBuilder condition=new StringBuilder("instr(a.id,?)>0");
+        if(aliases.length()>0){
+            condition.append(" OR a.id IN (");
+            for(int i=0;i<aliases.length();i++){if(i>0)condition.append(",");condition.append("?");args.add(aliases.getString(i));}
+            condition.append(")");
+        }
+        String[] countArgs=args.toArray(new String[0]);args.add(Integer.toString(limit));
         String order=sort.equals("asc")?"a.rating IS NULL,a.rating,a.id":sort.equals("id")?"a.id":"a.rating IS NULL,a.rating DESC,a.id";
         JSONArray result=new JSONArray();
-        try(Cursor c=db.rawQuery(cte+"SELECT a.id,a.n,a.rating FROM a WHERE instr(a.id,?)>0 ORDER BY "+order+" LIMIT ?",new String[]{m,m,search.toLowerCase(Locale.ROOT),Integer.toString(limit)})){
+        try(Cursor c=db.rawQuery(cte+"SELECT a.id,a.n,a.rating FROM a WHERE "+condition+" ORDER BY "+order+" LIMIT ?",args.toArray(new String[0]))){
             long matched=0;while(c.moveToNext()){matched++;result.put(new JSONObject().put("id",c.getString(0)).put("count",c.getLong(1)).put("rating",c.isNull(2)?JSONObject.NULL:c.getDouble(2)));}
-            return new JSONObject().put("items",result).put("matched",count(db,cte+"SELECT COUNT(*) FROM a WHERE instr(a.id,?)>0",m,m,search.toLowerCase(Locale.ROOT))).put("games",count(db,"SELECT COUNT(*) FROM games WHERE deleted=0 AND mode=?",m));
+            return new JSONObject().put("items",result).put("matched",count(db,cte+"SELECT COUNT(*) FROM a WHERE "+condition,countArgs)).put("games",count(db,"SELECT COUNT(*) FROM games WHERE deleted=0 AND mode=?",m));
         }
     }
 }
