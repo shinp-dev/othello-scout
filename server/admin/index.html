@@ -7,7 +7,7 @@
   <script src="/admin/app.js" type="module"></script>
 </head>
 <body>
-  <header><div class="bar"><div class="brand"><i aria-hidden="true"><b></b><b></b><b></b><b></b></i>Othello Scout</div><span>管理画面</span><button id="logout" type="button" hidden>ログアウト</button></div></header>
+  <header><div class="bar"><div class="brand"><i aria-hidden="true"><b></b><b></b><b></b><b></b></i>Othello Scout</div><span>管理画面</span><button id="logout" type="button">ログアウト</button></div></header>
   <main>
     <div class="title"><div><h1>棋譜の収集</h1><p>オセロクエスト</p></div><button id="refresh">表示を更新</button></div>
     <section class="overview" aria-label="収集の状況">
@@ -55,5 +55,18 @@
       </nav>
     </section>
     <section><h2>収集ログ</h2><p id="last"></p><div class="scroll"><table><thead><tr><th>日時（日本時間）</th><th>実行</th><th>持ち時間</th><th>処理</th><th>結果</th><th>詳細</th></tr></thead><tbody id="logs"></tbody></table></div></section>
+    <section>
+      <details>
+        <summary>管理画面のパスワード変更</summary>
+        <form id="passwordForm" class="auth-form" method="post" action="/admin/auth/password">
+          <input type="text" value="admin" autocomplete="username" hidden>
+          <label>現在のパスワード<input id="currentPassword" type="password" autocomplete="current-password" maxlength="512" required></label>
+          <label>新しいパスワード（15〜128文字）<input id="newPassword" type="password" autocomplete="new-password" maxlength="256" required></label>
+          <label>新しいパスワード（確認）<input id="confirmPassword" type="password" autocomplete="new-password" maxlength="256" required></label>
+          <p id="passwordMessage" class="auth-error" role="status"></p>
+          <button type="submit" class="primary">パスワードを変更</button>
+        </form>
+      </details>
+    </section>
   </main>
 </body></html>

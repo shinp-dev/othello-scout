@@ -109,25 +109,33 @@ h2 {
   margin:44px auto;
 }
 
-.login p {
-  margin:12px 0;
-}
-
-.login p.error {
+.auth-error {
   color:#9b3525;
 }
 
-.login-link {
-  display:inline-block;
-  margin-top:8px;
-  padding:11px 16px;
-  border-radius:7px;
-  font-weight:600;
-  text-decoration:none;
+.auth-error:empty {
+  display:none;
 }
 
-.login-link:hover {
-  background:#164a37;
+.auth-form {
+  display:grid;
+  gap:12px;
+  max-width:380px;
+  margin-top:16px;
+}
+
+.auth-form input:not([hidden]) {
+  display:block;
+  width:100%;
+  margin-top:5px;
+  padding:9px;
+  border:1px solid #9db0a3;
+  border-radius:6px;
+}
+
+.auth-form button {
+  justify-self:start;
+  margin:0;
 }
 
 section {

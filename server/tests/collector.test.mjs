@@ -15,23 +15,29 @@ const batchMigration = await readFile(new URL("../migrations/0002_collector_batc
 const roundMigration = await readFile(new URL("../migrations/0003_collector_rounds.sql", import.meta.url), "utf8");
 const ngMigration = await readFile(new URL("../migrations/0004_collector_ng.sql", import.meta.url), "utf8");
 const ngManualMigration = await readFile(new URL("../migrations/0005_collector_ng_manual.sql", import.meta.url), "utf8");
-const assets = { html: "admin page", css: "css", js: "script" };
+const authMigration = await readFile(new URL("../migrations/0006_admin_password_login.sql", import.meta.url), "utf8");
+const assets = { html: "admin page", login: "login page", css: "css", js: "script" };
 const token = "a".repeat(42);
 const verifier = createHmac("sha256", token).update("othello-scout/admin/v1").digest("hex");
-let platform, db, time, adapter, registry, messages, queue;
+let platform, db, time, adapter, registry, messages, queue, sessionCookie, canLogin;
 const clock = () => time;
 const raw = '{ "id":"g", "gtype":"reversi", "finished":true, "position":{"moves":[{"m":"f5","t":40}]} }';
 const cfg = { rankFrom: 2, rankTo: 2, modes: [5], interval: 5 };
 const run = (kind = "manual") => tick(db, "quest", kind, registry, clock, async () => {});
-function api(path, { method = "GET", body, headers = {}, secret = verifier } = {}) {
+function api(path, { method = "GET", body, headers = {}, secret = verifier, pepper = "ab".repeat(32) } = {}) {
+  const cookie = headers.Authorization ? "" : sessionCookie;
   return handle(new Request("https://scout.test" + path, {
-    method, body, headers: { Authorization: "Bearer " + token, "X-Scout-Request": "admin", ...headers }
-  }), { DB: db, ADMIN_VERIFIER: secret, COLLECT_QUEUE: queue }, assets);
+    method, body, headers: { Cookie: cookie, "X-Scout-Request": "admin", ...headers }
+  }), { DB: db, ADMIN_VERIFIER: secret, ADMIN_PASSWORD_PEPPER: pepper,
+    ADMIN_LOGIN_LIMITER: { limit: async () => ({ success: canLogin }) }, COLLECT_QUEUE: queue }, assets);
 }
+const login = (password, options = {}) => api("/admin/auth/login", {
+  method: "POST", body: JSON.stringify({ id: "admin", password }), ...options
+});
 beforeEach(async () => {
   platform = await getPlatformProxy({ configPath: "wrangler.jsonc", persist: false, remoteBindings: false, envFiles: [] });
   db = platform.env.DB;
-  await db.batch((migration + batchMigration + roundMigration + ngMigration + ngManualMigration)
+  await db.batch((migration + batchMigration + roundMigration + ngMigration + ngManualMigration + authMigration)
     .split(";").map(q => q.trim()).filter(Boolean).map(q => db.prepare(q)));
   await db.prepare("UPDATE collector_settings SET batch_size=1").run();
   time = Date.parse("2026-12-01T01:00:00Z");
@@ -40,6 +46,11 @@ beforeEach(async () => {
   registry = new Map([["quest", adapter]]);
   messages = [];
   queue = { send: async (body, options) => messages.push({body, options}) };
+  canLogin = true;
+  sessionCookie = "";
+  const session = await login(token);
+  assert.equal(session.status, 204);
+  sessionCookie = session.headers.get("Set-Cookie").split(";")[0];
 });
 afterEach(async () => { if (platform) await platform.dispose(); });
 
@@ -238,13 +249,18 @@ test("Cron recovers a lost queue notification without starting another round", a
   assert.equal((await status(db,"quest",time)).nextRoundAt,before.nextRoundAt);
 });
 
-test("auth covers HTML, assets, download and controls; configuration errors fail closed", async () => {
-  for (const path of ["/", "/admin/app.js", "/api/status", "/api/raw/export", "/api/uploads"]) {
+test("form login protects HTML and settings, while the existing Bearer token keeps processor access", async () => {
+  for (const path of ["/admin/app.js", "/api/status", "/api/raw/export", "/api/uploads"]) {
     assert.equal((await api(path, { headers: { Authorization: "Bearer bad" } })).status, 401);
   }
-  assert.equal((await api("/admin", { secret: "" })).status, 503);
+  const basic = await api("/admin", { headers: { Authorization: "Basic " + btoa("admin:" + token) } });
+  assert.equal(basic.status, 303);
+  assert.equal(basic.headers.get("Location"), "/admin/login");
+  assert.equal(basic.headers.get("WWW-Authenticate"), null);
+  assert.equal(await (await api("/admin/login", { headers: { Cookie: "" } })).text(), "login page");
+  assert.equal((await login(token, { pepper: "" })).status, 503);
   assert.equal((await api("/health", { secret: "" })).status, 200);
-  const page = await api("/admin", { headers: { Authorization: "Basic " + btoa("admin:" + token) } });
+  const page = await api("/admin");
   assert.equal(await page.text(), "admin page"); assert.match(page.headers.get("Cache-Control"), /no-store/);
   assert.equal(page.headers.get("Strict-Transport-Security"), "max-age=31536000");
   const insecure = await handle(new Request("http://scout.test/admin/?q=1"), {}, assets, registry);
@@ -258,6 +274,41 @@ test("auth covers HTML, assets, download and controls; configuration errors fail
   assert.equal((await api("/api/settings", { method: "PUT", body: JSON.stringify({ ...cfg, modes: [] }) })).status, 400);
   assert.equal((await api("/api/collector/start", { method: "POST" })).status, 200);
   assert.equal((await (await api("/api/status")).json()).enabled, true);
+  const bearer = { Authorization: "Bearer " + token };
+  assert.equal((await api("/api/status", { headers: bearer })).status, 401);
+  assert.equal((await api("/api/raw/export", { headers: bearer })).status, 200);
+  assert.equal((await api("/api/collector/stop", { method: "POST", headers: bearer })).status, 401);
+});
+
+test("password change checks the current password, revokes sessions and preserves the processor credential", async () => {
+  const oldCookie = sessionCookie;
+  const additional = await login(token);
+  assert.match(additional.headers.get("Set-Cookie"), /Secure; HttpOnly; SameSite=Lax/);
+  const secondCookie = additional.headers.get("Set-Cookie").split(";")[0];
+  const replacement = "a new test-only passphrase";
+  const change = (currentPassword, newPassword = replacement, confirmation = newPassword, headers = {}) =>
+    api("/admin/auth/password", { method: "POST", body: JSON.stringify({currentPassword, newPassword, confirmation}), headers });
+  assert.equal((await change(token, "short")).status, 400);
+  assert.equal((await change(token, replacement, "different")).status, 400);
+  assert.equal((await change("wrong current password")).status, 403);
+  assert.equal((await change(token, replacement, replacement, { Origin: "https://other.test" })).status, 403);
+  assert.equal((await change(token, replacement, replacement, { Cookie: "" })).status, 401);
+  const result = await change(token);
+  assert.equal(result.status, 204);
+  assert.match(result.headers.get("Set-Cookie"), /Max-Age=0/);
+  for (const Cookie of [oldCookie, secondCookie]) {
+    assert.equal((await api("/api/status", { headers: { Cookie } })).status, 401);
+  }
+  assert.equal((await login(token)).status, 401);
+  const next = await login(replacement);
+  assert.equal(next.status, 204);
+  const Cookie = next.headers.get("Set-Cookie").split(";")[0];
+  assert.equal((await api("/api/status", { headers: { Cookie } })).status, 200);
+  assert.equal((await api("/api/raw/export", { headers: { Authorization: "Bearer " + token } })).status, 200);
+  assert.equal((await api("/admin/auth/logout", { method: "POST", headers: { Cookie } })).status, 204);
+  assert.equal((await api("/api/status", { headers: { Cookie } })).status, 401);
+  canLogin = false;
+  assert.equal((await login(replacement)).status, 429);
 });
 
 test("two-part immutable upload, validation, concurrent replay, resume, and atomic publication", async () => {

@@ -1,8 +1,8 @@
-import { HttpError, parseJson, readText, param, utf8 } from "./io.mjs";
+import { HttpError, parseJson, readText, param } from "./io.mjs";
 import { addNg, removeNg, setEnabled, settings, status } from "./collector.mjs";
 import { launchRound } from "./rounds.mjs";
 import { distributionRoute } from "./distribution.mjs";
-import { beginGoogleLogin, completeGoogleLogin, endGoogleLogin, googleConfig, googleSession } from "./google-auth.mjs";
+import { adminSession, changePassword, logIn, logOut, matchesProcessorSecret } from "./admin-auth.mjs";
 import { beginUpload, exportRaw, limits, publish, putPart, readPublishedPart } from "./transfer.mjs";
 
 const json = (body, status = 200, headers) => Response.json(body, { status, headers });
@@ -14,23 +14,6 @@ const security = {
   "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 };
 
-async function authorized(req, verifier, allowBasic) {
-  if (typeof verifier !== "string" || !/^[a-f0-9]{64}$/.test(verifier)) return false;
-  const auth = req.headers.get("Authorization") || "";
-  if (auth.length > 2048) return false;
-  let value;
-  if (allowBasic && auth.startsWith("Basic ")) {
-    try {
-      const credential = atob(auth.slice(6));
-      if (credential.startsWith("admin:")) value = credential.slice(6);
-    } catch { return false; }
-  } else if (auth.startsWith("Bearer ")) value = auth.slice(7);
-  if (!value) return false;
-  const key = await crypto.subtle.importKey("raw", utf8.encode(value), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
-  const expected = Uint8Array.from(verifier.match(/../g), byte => parseInt(byte, 16));
-  return crypto.subtle.verify("HMAC", key, expected, utf8.encode("othello-scout/admin/v1"));
-}
-
 function checkAdminWrite(req, url) {
   const origin = req.headers.get("Origin");
   if (req.headers.get("X-Scout-Request") !== "admin" || (origin !== null && origin !== url.origin)) {
@@ -40,7 +23,9 @@ function checkAdminWrite(req, url) {
 
 const html = body => new Response(body, { headers: { "Content-Type": "text/html; charset=utf-8" } });
 const css = body => new Response(body, { headers: { "Content-Type": "text/css; charset=utf-8" } });
+const script = body => new Response(body, { headers: { "Content-Type": "text/javascript; charset=utf-8" } });
 const redirect = location => new Response(null, { status: 303, headers: { Location: location } });
+const credentials = async req => parseJson(await readText(req, 8192));
 
 async function route(req, env, assets) {
   const url = new URL(req.url);
@@ -56,44 +41,38 @@ async function route(req, env, assets) {
   }
   const get = req.method === "GET";
   const adminPage = ["/", "/admin", "/admin/"].includes(path);
-  const google = googleConfig(env.GOOGLE_ADMIN_AUTH);
-  if (google) {
-    // Authenticate browser visits with the Google session. API clients keep their Bearer credentials.
-    const session = url.origin === google.origin && await googleSession(req, google);
-    if (get && path === "/admin/style.css") return css(assets.css);
-    if (url.origin === google.origin) {
-      if (get && path === "/admin/login") {
-        if (session) return redirect("/admin");
-        const error = url.searchParams.get("error");
-        const message = error === "account" ? "このGoogleアカウントは管理者として登録されていません。" :
-          error === "login" ? "ログインを完了できませんでした。もう一度お試しください。" : "";
-        return html(assets.login.replace("<!-- login-error -->", message ? '<p role="alert" class="error">' + message + '</p>' : ""));
-      }
-      if (get && path === "/admin/auth/google") return beginGoogleLogin(google);
-      if (get && path === "/admin/auth/google/callback") return completeGoogleLogin(req, url, google);
-      if (req.method === "POST" && path === "/admin/auth/logout") {
-        checkAdminWrite(req, url);
-        return endGoogleLogin();
-      }
-    }
-    if (!session && !(path.startsWith("/api/") && await authorized(req, env.ADMIN_VERIFIER, false))) {
-      if (get && adminPage) return redirect(google.origin + "/admin/login");
-      return json({ error: "管理者としてログインしてください" }, 401);
-    }
-  } else {
-    if (typeof env.ADMIN_VERIFIER !== "string" || !/^[a-f0-9]{64}$/.test(env.ADMIN_VERIFIER)) throw new HttpError(503, "管理者認証の設定が必要です");
-    if (!await authorized(req, env.ADMIN_VERIFIER, true)) {
-      return json({ error: "管理者認証が必要です" }, 401, { "WWW-Authenticate": 'Basic realm="Othello Scout", charset="UTF-8"' });
-    }
+  if (get && path === "/admin/style.css") return css(assets.css);
+  if (get && path === "/admin/login.js") return script(assets.loginJs);
+  if (req.method === "POST" && path === "/admin/auth/login") {
+    checkAdminWrite(req, url);
+    return logIn(req, env, await credentials(req));
+  }
+
+  const session = await adminSession(req, env.DB);
+  if (get && path === "/admin/login") return session ? redirect("/admin") : html(assets.login);
+  if (req.method === "POST" && path === "/admin/auth/logout") {
+    checkAdminWrite(req, url);
+    return logOut(env.DB, session);
+  }
+
+  const syncRoute = (get && path === "/api/raw/export") || path.startsWith("/api/distribution/");
+  const auth = req.headers.get("Authorization") ?? "";
+  const processor = syncRoute && auth.startsWith("Bearer ") &&
+    await matchesProcessorSecret(auth.slice(7), env.ADMIN_VERIFIER);
+  if (!session && !processor) {
+    if (get && adminPage) return redirect("/admin/login");
+    return json({ error: "管理者としてログインしてください" }, 401);
   }
   if (get) {
     if (adminPage) return html(assets.html);
-    if (path === "/admin/style.css") return css(assets.css);
-    if (path === "/admin/app.js") return new Response(assets.js, { headers: { "Content-Type": "text/javascript; charset=utf-8" } });
-    if (path === "/api/status") return json({ ...await status(env.DB, "quest", Date.now(), param(url, "ngOffset", 0)), limits, googleLogin: !!google });
+    if (path === "/admin/app.js") return script(assets.js);
+    if (path === "/api/status") return json({ ...await status(env.DB, "quest", Date.now(), param(url, "ngOffset", 0)), limits });
     if (path === "/api/raw/export") return exportRaw(env.DB, url);
   } else {
     checkAdminWrite(req, url);
+  }
+  if (req.method === "POST" && path === "/admin/auth/password") {
+    return changePassword(req, env, session, await credentials(req));
   }
   if (env.DIST && path.startsWith("/api/distribution/")) {
     const result = await distributionRoute(req, env, url);
