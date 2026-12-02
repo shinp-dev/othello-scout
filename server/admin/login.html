@@ -1,16 +1,24 @@
 <!doctype html>
 <html lang="ja">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>管理画面にログイン | Othello Scout</title>
-<link rel="stylesheet" href="/admin/style.css">
-<header><div class="bar"><div class="brand">Othello Scout</div><span>管理画面</span></div></header>
-<main>
-  <section class="login">
-    <h1>管理画面にログイン</h1>
-    <p>管理者として登録済みのGoogleアカウントを選んでください。</p>
-    <!-- login-error -->
-    <a class="primary login-link" href="/admin/auth/google">Googleでログイン</a>
-  </section>
-</main>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>管理画面にログイン | Othello Scout</title>
+  <link rel="stylesheet" href="/admin/style.css">
+  <script src="/admin/login.js" type="module"></script>
+</head>
+<body>
+  <header><div class="bar"><div class="brand">Othello Scout</div><span>管理画面</span></div></header>
+  <main>
+    <section class="login">
+      <h1>管理画面にログイン</h1>
+      <form id="loginForm" class="auth-form" method="post" action="/admin/auth/login">
+        <label>ID<input id="loginId" type="text" value="admin" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+        <label>パスワード<input id="loginPassword" type="password" autocomplete="current-password" maxlength="512" required></label>
+        <p id="loginMessage" class="auth-error" role="status"></p>
+        <button type="submit" class="primary">ログイン</button>
+      </form>
+    </section>
+  </main>
+</body>
 </html>

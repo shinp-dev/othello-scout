@@ -10,7 +10,7 @@ let ngOffset = 0;
 
 async function request(path, method = "GET", body, headers = {}) {
   const res = await fetch(path, { method, body, headers: { "X-Scout-Request": "admin", ...headers } });
-  if (res.status === 401 && !res.headers.has("WWW-Authenticate")) {
+  if (res.status === 401) {
     window.location.assign("/admin/login");
     throw Error("管理者としてログインしてください");
   }
@@ -46,7 +46,6 @@ async function refresh() {
     ngOffset = Math.max(0, Math.floor((data.ngCount - 1) / data.ngPageSize) * data.ngPageSize);
     data = await (await request("/api/status?ngOffset=" + ngOffset)).json();
   }
-  el("logout").hidden = !data.googleLogin;
   const paused = data.retryAt > Date.now();
   el("state").textContent = paused && (data.enabled || data.roundActive) ? "再試行まで待機中" :
     data.roundActive ? (data.roundTrigger === "manual" ? "手動収集中" : "自動収集中") :
@@ -155,6 +154,21 @@ el("logout").onclick = () => action(async () => {
   await request("/admin/auth/logout", "POST");
   window.location.assign("/admin/login");
 });
+el("passwordForm").onsubmit = e => {
+  e.preventDefault();
+  const message = el("passwordMessage");
+  action(async () => {
+    message.textContent = "";
+    const current = el("currentPassword");
+    const next = el("newPassword");
+    const confirmation = el("confirmPassword");
+    await request("/admin/auth/password", "POST", JSON.stringify({
+      currentPassword: current.value, newPassword: next.value, confirmation: confirmation.value
+    }), { "Content-Type": "application/json" });
+    e.target.reset();
+    window.location.replace("/admin/login?changed=1");
+  }, text => { message.textContent = text; });
+};
 el("toggle").onclick = () => action(async () => {
   const enabled = !(data.enabled || data.roundActive);
   await send("/api/collector/" + (enabled ? "start" : "stop"), "POST");

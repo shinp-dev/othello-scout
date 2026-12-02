@@ -8,6 +8,11 @@
   "preview_urls": false,
   "triggers": { "crons": ["* * * * *"] },
   "observability": { "enabled": true, "head_sampling_rate": 0.05 },
+  "ratelimits": [{
+    "name": "ADMIN_LOGIN_LIMITER",
+    "namespace_id": "1940119087",
+    "simple": { "limit": 5, "period": 60 }
+  }],
   "d1_databases": [{
     "binding": "DB",
     "database_name": "othello-scout-raw",

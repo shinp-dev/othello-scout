@@ -44,7 +44,7 @@ npm run check
 npm run dev
 ```
 
-`admin:key` はランダムなパスワードを1回だけ端末に表示する。パスワードマネージャーに保存する。`.dev.vars` は照合値 `ADMIN_VERIFIER` のみを含み、既存ファイルがあると生成を中止する。ブラウザで `http://localhost:8787/admin/` を開き、ユーザー名 `admin` で認証する。テストは一時的なローカルD1と固定応答を使用する。
+`admin:key` は初回ログインと整理ツールに使うランダムなパスワードを端末に表示する。パスワードマネージャーに保存する。`.dev.vars` には照合値 `ADMIN_VERIFIER` とハッシュ用の秘密値 `ADMIN_PASSWORD_PEPPER` を保存する。既存ファイルがある場合は生成を中止する。ブラウザで `http://localhost:8787/admin/` を開き、ID `admin` でログインする。
 
 本番はCloudflareの **Othello Scout** アカウントを選ぶ。リポジトリの設定には同アカウントに作成したD1のIDを登録済み。別環境へ新設する場合は `npx wrangler d1 create othello-scout-raw` が返したIDをその環境の設定に指定する。
 
@@ -57,21 +57,15 @@ npx wrangler queues create othello-scout-collection
 npx wrangler deploy --secrets-file .dev.vars
 ```
 
-最初のデプロイ時に新しい `workers.dev` サブドメインを求められたら専用アカウントで設定する。既設環境を更新するときは `npm run deploy`。パスワードを更新する時だけ新しい照合値をWorkerのSecretへ登録する。`ADMIN_VERIFIER` はパスワードを鍵、UTF-8の `othello-scout/admin/v1` をメッセージとしたHMAC-SHA256の小文字16進値。鍵を紛失したら新しいパスワードで照合値を更新する。更新後は旧パスワードが使えなくなる。[Wrangler D1](https://developers.cloudflare.com/workers/wrangler/commands/d1/)・[デプロイ](https://developers.cloudflare.com/workers/wrangler/commands/workers/)
+最初のデプロイ時に新しい `workers.dev` サブドメインを求められたら専用アカウントで設定する。既設環境を更新するときは `npm run db:remote` と `npm run deploy` を実行する。新しいログイン画面へ移行する環境では、デプロイ前にランダムな32バイトの小文字16進値をWorkerのSecret `ADMIN_PASSWORD_PEPPER` に登録する。`ADMIN_VERIFIER` は従来の整理用パスワードを鍵、UTF-8の `othello-scout/admin/v1` をメッセージとしたHMAC-SHA256の小文字16進値。[Wrangler D1](https://developers.cloudflare.com/workers/wrangler/commands/d1/)・[デプロイ](https://developers.cloudflare.com/workers/wrangler/commands/workers/)
 
-デプロイ後は `/health` の200、未認証の `/admin/` と `/api/status` の401、認証後の設定・件数を確認する。「1回実行」で順位表→履歴→棋譜の順に進み、最初の棋譜がダウンロードできる。「自動収集を開始」で定期実行を有効にする。
+デプロイ後は `/health` の200、未認証の `/admin/` がログイン画面へ遷移すること、未認証の `/api/status` が401になることを確認する。管理画面にログインして設定と収集件数を確認する。
 
 ## 管理API
 
-Googleログインの設定後は、管理画面を開くと「Googleでログイン」が表示される。管理APIではGoogleログインで発行したセッションまたは `Authorization: Bearer <整理ツールのパスワード>` を受け付ける。更新系は全て `X-Scout-Request: admin` が必要。ブラウザのOriginは同一オリジンに限定する。認証不要の `GET /health` は死活確認だけを返す。
+管理画面はID `admin` とパスワードでログインする。移行後の初回ログインでは従来の管理用パスワードを入力する。画面の「管理画面のパスワード変更」で現在のパスワードを確認し、15〜128文字の新しいパスワードを設定できる。変更後はすべてのブラウザで新しいパスワードによる再ログインが必要になる。
 
-### Googleログインの設定
-
-1. Google Auth Platform の「クライアント」で、ウェブアプリケーション用のOAuthクライアントを作成する。承認済みのリダイレクトURIに `https://othello-scout-api.othello-scout-collector.workers.dev/admin/auth/google/callback` を登録する。アプリがテスト状態の場合は、管理者のGoogleアカウントをテストユーザーにも登録する。
-2. WorkerのSecret `GOOGLE_ADMIN_AUTH` に `clientId`、`clientSecret`、許可するGoogleアカウントの `email`、管理画面の `origin`（HTTPS、末尾スラッシュなし）、32バイトの乱数を16進数にした `sessionKey` を含むJSONを保存する。設定値をリポジトリやログに出力しない。既存の `ADMIN_VERIFIER` はWindows整理ツール用に設定する。
-3. 管理画面でGoogleログインとログアウトを確認し、Windows整理ツールおよび公開配布APIの動作を確認する。
-
-GoogleのIDトークンの署名、発行者、対象クライアント、期限、nonce、および許可メールアドレスを確認してから、4時間有効のセッションを発行する。Googleログインへ移行する前は既存のHTTP Basicを利用できる。`GOOGLE_ADMIN_AUTH` を設定すると管理画面と管理APIのHTTP Basic認証が無効になる。[Google OpenID Connect](https://developers.google.com/identity/openid-connect/openid-connect)
+ブラウザのログインセッションは4時間有効。Windows整理ツールは従来のパスワードをBearerとして、生棋譜エクスポートと整理済み差分配布のAPIに使う。書き込みには `X-Scout-Request: admin` が必要で、送信元Originが付く場合は同一オリジンに限定する。`GET /health` は公開の死活確認用。
 
 | メソッド・パス | 用途 |
 | --- | --- |
