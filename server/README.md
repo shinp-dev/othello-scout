@@ -63,7 +63,15 @@ npx wrangler deploy --secrets-file .dev.vars
 
 ## 管理API
 
-管理画面・管理APIはHTTP Basic（`admin` とパスワード）または `Authorization: Bearer <同じパスワード>` を受け付ける。更新系は全て `X-Scout-Request: admin` が必要。ブラウザのOriginは同一オリジンに限定する。管理者認証設定を欠く場合は503。認証不要の `GET /health` は死活確認だけを返す。
+Googleログインの設定後は、管理画面を開くと「Googleでログイン」が表示される。管理APIではGoogleログインで発行したセッションまたは `Authorization: Bearer <整理ツールのパスワード>` を受け付ける。更新系は全て `X-Scout-Request: admin` が必要。ブラウザのOriginは同一オリジンに限定する。認証不要の `GET /health` は死活確認だけを返す。
+
+### Googleログインの設定
+
+1. Google Auth Platform の「クライアント」で、ウェブアプリケーション用のOAuthクライアントを作成する。承認済みのリダイレクトURIに `https://othello-scout-api.othello-scout-collector.workers.dev/admin/auth/google/callback` を登録する。アプリがテスト状態の場合は、管理者のGoogleアカウントをテストユーザーにも登録する。
+2. WorkerのSecret `GOOGLE_ADMIN_AUTH` に `clientId`、`clientSecret`、許可するGoogleアカウントの `email`、管理画面の `origin`（HTTPS、末尾スラッシュなし）、32バイトの乱数を16進数にした `sessionKey` を含むJSONを保存する。設定値をリポジトリやログに出力しない。既存の `ADMIN_VERIFIER` はWindows整理ツール用に設定する。
+3. 管理画面でGoogleログインとログアウトを確認し、Windows整理ツールおよび公開配布APIの動作を確認する。
+
+GoogleのIDトークンの署名、発行者、対象クライアント、期限、nonce、および許可メールアドレスを確認してから、4時間有効のセッションを発行する。Googleログインへ移行する前は既存のHTTP Basicを利用できる。`GOOGLE_ADMIN_AUTH` を設定すると管理画面と管理APIのHTTP Basic認証が無効になる。[Google OpenID Connect](https://developers.google.com/identity/openid-connect/openid-connect)
 
 | メソッド・パス | 用途 |
 | --- | --- |

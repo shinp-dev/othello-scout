@@ -104,6 +104,32 @@ h2 {
   margin-top:4px;
 }
 
+.login {
+  max-width:440px;
+  margin:44px auto;
+}
+
+.login p {
+  margin:12px 0;
+}
+
+.login p.error {
+  color:#9b3525;
+}
+
+.login-link {
+  display:inline-block;
+  margin-top:8px;
+  padding:11px 16px;
+  border-radius:7px;
+  font-weight:600;
+  text-decoration:none;
+}
+
+.login-link:hover {
+  background:#164a37;
+}
+
 section {
   padding:20px 22px;
   background:white;
